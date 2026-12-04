@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CZ 门优化器 0.5.0 使用说明</title>
+<style>
+:root{--ink:#16263a;--muted:#526278;--line:#d6e0e9;--accent:#17586a;--panel:#edf5f7}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:#f3f6f9;font:15px/1.75 "Microsoft YaHei UI","Segoe UI",sans-serif}main{width:min(1170px,100%);margin:auto;padding:36px clamp(16px,4vw,50px) 50px;background:#fff}header{border-bottom:2px solid var(--accent);padding:0 0 18px}h1{margin:0 0 8px;font-size:clamp(28px,4vw,39px);line-height:1.2}h2{margin:30px 0 8px;font-size:24px;color:var(--accent)}h3{margin:18px 0 6px;font-size:18px}p{margin:8px 0}header p,figcaption,small{color:var(--muted)}nav{display:flex;flex-wrap:wrap;gap:8px 16px;margin:14px 0}a{color:var(--accent);text-underline-offset:3px}strong{font-weight:650}ol,ul{padding-left:23px}li{margin:5px 0}code,pre{font-family:Consolas,monospace}code{color:#23495f;overflow-wrap:anywhere}pre{padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border-radius:6px}.table-wrap{overflow-x:auto}table{border-collapse:collapse;width:100%;margin:10px 0}th,td{text-align:left;vertical-align:top;padding:8px 10px;border:1px solid var(--line)}th{background:var(--panel)}.table-wrap table:not(.stages) td:first-child{min-width:120px}.stages{min-width:820px}.stages th:first-child{width:11%}.stages th:nth-child(2){width:19%}.stages th:nth-child(3){width:23%}.stages th:nth-child(4){width:27%}.stages th:nth-child(5){width:20%}.note{background:var(--panel);border-left:3px solid var(--accent);padding:8px 12px;margin:12px 0}details{margin:12px 0;padding:8px 12px;border:1px solid var(--line);border-radius:8px}summary{color:var(--accent);font-weight:650;cursor:pointer}figure{margin:9px 0}figure svg{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:8px}
+@media print{body{background:white}main{padding:0;width:auto}nav{display:none}h2,h3{break-after:avoid}tr{break-inside:avoid}a{color:inherit}@page{margin:14mm}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>CZ 门优化器使用说明</h1><p>0.5.0 · Windows x64 · MODE 190 校准和门表征</p></header>
+<section>
+<h2>MODE 190 上机顺序</h2>
+<ol>
+<li>完整解压发布包，打开目录中的 <code>CZGateOptimizer.exe</code>。在工作台选<strong>重复线路＋重排 · MODE 190</strong>。填五次 1000 µs 短窗，前、后、末三次外态各 5000 µs。双原子对为 00–01、05–06、10–11，单原子参考为 15、20。将这八阱设为重排目标，烧写一次。</li>
+<li>打开优化器，确认「基础设置」中的 MODE 190、工程、共享变量表、COM 口、1013 和 420 连接。在「实验设置」输入本轮 5 ms 外态阈值并核对全局微波 X(π) 和 Bell 分析 Z(π/2) 时长。</li>
+<li>可点「第 3 步 检查计数」。该按钮记录每组行数、双装载和回捕。程序按 8 行 × 24 列解读正常采集，检查面板只提供观察数据。</li>
+<li>按<strong>5 → 6 → 7 → 8 → 4 → 9 → 10</strong>运行。第 5–8 步采用五个空计数窗。第 4 步采已知亮暗态，第 9、10 步用真实内态计数。每组第 2 行为重排后，第 8 行为末次外态。</li>
+<li>第 10 步从 |11⟩ 直接制备 Bell 态。提供已核验的 A/B 寻址 JSON 时，继续第 11 步条件 Ramsey 和第 12 步单次 CZ 互补真值表。留空时，实验目录保存逻辑线路 <code>local-gate-plans.json</code>，第 13 步汇总已获得的数据。</li>
+</ol>
+<p>第 5 步默认 107.50–112.50 MHz、步长 0.10 MHz、20 轮/点。第 6 步 5–505 ns、步长 25 ns、20 轮/点。第 7 步选频时先要求平均双原子回捕达到设置下限，再比相位间方差。第 9 步默认选择首个偶态回升峰，并采等时无 CZ 对照。</p>
+<p>内置时序已用实验变量表离线编译。实机首次运行先记录空短窗的末次回捕基线，再核对亮暗制备、Bell 分析相位和对内寻址。第 5–8 步自定义激发时序需要已有八个计数窗。</p>
+<details><summary>A/B 寻址配置字段</summary>
+<p>JSON 顶层含 <code>verified</code>、<code>pair</code>、<code>x_pi2_ns</code>、<code>x_pi4_ns</code>、<code>A</code> 和 <code>B</code>，可加 <code>gap_ns</code>。每一站点含已核验的 <code>gate</code> FPGA 门控通道与 <code>pi_ns</code>，可加 <code>select</code> 通道电平映射和 <code>setup_ns</code> 预置间隔。填实际 XDC 通道和实测时长。现场核对后把 <code>verified</code> 写为 <code>true</code>。软件生成后在各采集块保存 <code>local-characterization.fseq</code>。</p>
+</details>
+</section>
+<details><summary>MODE 999 兼容流程和仪器接口</summary>
+<nav aria-label="目录"><a href="#start">开始实验</a><a href="#setup">实验设置</a><a href="#flow">流程图</a><a href="#steps">五步校准</a><a href="#tools">独立功能</a><a href="#data">计数与数据</a><a href="#diagnosis">故障定位</a><a href="#integrations">接口附录</a></nav>
+
+<section id="start">
+<h2>开始实验</h2>
+<ol>
+<li>完整解压发布包，在解压的目录中打开 <code>CZGateOptimizer.exe</code>。程序从同目录读取 <code>settings.json</code> 和 <code>lab-devices.json</code>。</li>
+<li>在实验机加载 <strong>ARM mode 999</strong>，一键流程使用三次 <strong>5 ms</strong> 外态读出。设置与实际板卡、计数串口匹配的工程、SDK 路径和当天的共享变量表。</li>
+<li>在「实验设置」检查通道配对、采集轮数及阈值。「基础设置」核对运行方式和输出目录，再点右上角「保存设置」。</li>
+<li>返回「实验运行」，在「校准起点」选第 1 步可从共振粗扫开始。运行中每完成一步，首页会显示绿色勾和该步实际耗时。</li>
+<li>通过曲线区的左右箭头查看每一步。阶段尚无完整测量块时对应页留空。需要中止时点「手动停止」，等 FPGA 和串口采集完成收尾。</li>
+</ol>
+<h3>从指定步骤续跑</h3>
+<p>例如前两步完成、第三步出错，在「校准起点」可选择第 1、2 或 3 步。选第 3 步会沿用共振和 Rabi 的结果，从频率与相位扫描开始。只有第三步也有有效结果时，才可从第四步开始。</p>
+<p>程序按当前数据目录和运行方式读取最近一次校准，重开软件后也可续跑。首页显示来源目录，沿用的步骤标记「✓ 沿用」。旧记录缺少单步耗时会显示「—」。重新锁频、换光路或更换计数分组后，请从受影响的最早步骤重新测量。</p>
+<p>预计总用时按时序周期、采集组数和每个测量块的启动与封存开销估算。联动模式和第五步是否需要扩扫都会影响实际用时。</p>
+<p class="note">界面试用时，在「基础设置」切换到「模拟」并指定可写目录。模拟走同样的流程，显示合成数据。</p>
+<p>在「实验设置 → 共振与 Rabi 时序」可选择自定义 <code>.fseq</code>。空白时使用 12 月 2 日实测归档里的 <code>PSK_addr</code> 时序。第一步 420 脉宽默认 80 ns，可填 5 ns 的倍数或选「跟随共享变量表」。延时由所用时序的绑定和共享变量表提供。第 2 步按设置里的脉宽点数和步长扫描。</p>
+</section>
+
+<section id="setup">
+<h2>设置页和实验机预填值</h2>
+<div class="table-wrap"><table><thead><tr><th>位置</th><th>填写内容</th></tr></thead><tbody>
+<tr><td><strong>实验设置</strong></td><td>共振频率范围、采集组数、失谐系数、第三步相对 <var>f₁</var> 的频率区间、相位点表、第四步双脉冲回捕率下限，以及光子计数通道分组和固定计数阈值。</td></tr>
+<tr><td><strong>基础设置</strong></td><td>实际设备或模拟、1013 外触发扫频、420 NI 触发步进、软件路径、板卡工程、共享变量表、COM 口、数据目录与仪器配置。</td></tr>
+<tr><td><strong>参考点测试</strong></td><td>固定的脉宽、频率、相位和采样次数，分别指定参考点时序及读出设置。页顶部有「用参考点试测」。</td></tr>
+</tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>预填项</th><th>0.4.11 实验机版配置</th></tr></thead><tbody>
+<tr><td>三个 SDK 目录</td><td><code>F:\python GUI\FPGA_python_control_v0.3.57</code><br><code>F:\python GUI\Serial_data_acquisition_v0.1.1</code><br><code>F:\python GUI\experiment_data_processing_0.33.0_portable_win64</code></td></tr>
+<tr><td>板卡工程和共享变量</td><td><code>F:\vivado_file_Alinx\python_FPGA_V2\project.autosave.json</code><br><code>F:\vivado_file_Alinx\python_FPGA_V2\stages\20261128.fvars.json</code>。变量表提供当天的延时、5 ms 的 <code>t_probe</code> 以及 Z 补偿需要的两段微波脉宽。换了变量表，更新此路径。</td></tr>
+<tr><td>串口与数据目录</td><td>FPGA 控制 <code>COM12</code>，计数器 <code>COM14</code>，数据保存到 <code>E:\CZ gate control</code>。</td></tr>
+<tr><td>光子计数分组</td><td>双原子 <code>00–01、05–06、10–11</code>，单原子参考 <code>15、20</code>。通道列从 0 编号。</td></tr>
+<tr><td>固定计数阈值</td><td>随包预填一组 24 路软件阈值。实机运行使用已填的阈值确定装载和 P00，按 00–23 输入 24 个整数。</td></tr>
+<tr><td>仪器与触发</td><td>随包设备配置使用设备名 <code>420</code>、<code>1013</code>，420 相位在 <code>CH2</code>。420 NI 步进默认开启，1013 外触发扫频默认关闭。现场核对 1013 扫频的首点与回绕后，可在基础设置启用。</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="flow">
+<h2>程序运行流程</h2>
+<p>界面负责组织实验，FPGA SDK 负责执行，串口采集 SDK 负责封存计数，分析 SDK 核对采集与运行快照。优化器按每步的统计结果选出下一步需要的参数。</p>
+<details><summary>展开流程图</summary>
+<figure>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 1394" role="img" aria-labelledby="cz-flow-title">
+<title id="cz-flow-title">CZ 门优化器 0.4.9 运行流程</title>
+<style>
+:root {
+    --bg: #f8fafc;
+    --bg-grid: #e2e8f0;
+    --mask: #f8fafc;
+    --text: #0f172a;
+    --text-muted: #475569;
+    --arrow: #64748b;
+    --color-primary-fill: rgba(6,182,212,0.12);
+    --color-primary-stroke: #0891b2;
+    --color-secondary-fill: rgba(5,150,105,0.12);
+    --color-secondary-stroke: #059669;
+    --color-tertiary-fill: rgba(124,58,237,0.12);
+    --color-tertiary-stroke: #7c3aed;
+    --color-accent-fill: rgba(217,119,6,0.12);
+    --color-accent-stroke: #d97706;
+    --color-alert-fill: rgba(225,29,72,0.12);
+    --color-alert-stroke: #e11d48;
+    --color-connector-fill: rgba(234,88,12,0.12);
+    --color-connector-stroke: #ea580c;
+    --color-neutral-fill: rgba(100,116,139,0.12);
+    --color-neutral-stroke: #64748b;
+    --color-highlight-fill: rgba(59,130,246,0.12);
+    --color-highlight-stroke: #3b82f6;
+}
+text {font-family:'Microsoft YaHei','Noto Sans CJK SC','PingFang SC',sans-serif;}
+text.cz-flow-title {font-size:34px;font-weight:700;fill:var(--text)}
+text.cz-flow-sub {font-size:17px;fill:var(--text-muted)}
+text.cz-flow-heading {font-size:22px;font-weight:700;fill:var(--text)}
+text.cz-flow-copy {font-size:17px;fill:var(--text)}
+text.cz-flow-key {font-size:16px;font-weight:700;fill:var(--text-muted)}
+text.cz-flow-side {font-size:15px;fill:var(--text)}
+</style>
+<defs><marker id="cz-flow-arrow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><path d="M0 0L10 3.5L0 7Z" fill="var(--arrow)"/></marker></defs>
+<rect width="100%" height="100%" fill="var(--bg)"/>
+<text class="cz-flow-title" x="48" y="57">CZ 门优化器如何运行</text>
+<text class="cz-flow-sub" x="49" y="86">0.4.9  ·  一键五步校准、独立试测与原始数据归档</text>
+<path d="M513 242V291" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M513 428V477" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M513 614V663" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M513 800V849" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M513 986V1035" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M513 1172V1221" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M982 728H1038" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)"/>
+<path d="M1249 1165V1292H987" fill="none" stroke="var(--arrow)" stroke-width="2" marker-end="url(#cz-flow-arrow)" stroke-dasharray="6 6"/>
+<rect x="48" y="112" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="112" width="930" height="126" rx="14" fill="var(--color-highlight-fill)" stroke="var(--color-highlight-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="142">准备实验与预检</text>
+<text class="cz-flow-key" x="73" y="165">准备</text>
+<text class="cz-flow-copy" x="140" y="165">加载 ARM mode 999，确认三次 5 ms 外态读出</text>
+<text class="cz-flow-key" x="73" y="185">输入</text>
+<text class="cz-flow-copy" x="140" y="185">板卡工程、共享变量表、SDK 路径、仪器配置及 24 路固定计数阈值</text>
+<text class="cz-flow-key" x="73" y="205">处理</text>
+<text class="cz-flow-copy" x="140" y="205">编译校准用的两份时序，检查仪器读回与端口交接配置</text>
+<text class="cz-flow-key" x="73" y="225">输出</text>
+<text class="cz-flow-copy" x="140" y="225">预检通过后，直接开始共振粗扫</text>
+<rect x="48" y="298" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="298" width="930" height="126" rx="14" fill="var(--color-secondary-fill)" stroke="var(--color-secondary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="328">1  找 1013 共振</text>
+<text class="cz-flow-key" x="73" y="351">准备</text>
+<text class="cz-flow-copy" x="140" y="351">加载所选激发时序，默认 PSK_addr 和 80 ns</text>
+<text class="cz-flow-key" x="73" y="371">输入</text>
+<text class="cz-flow-copy" x="140" y="371">107–113 MHz，粗扫每点 16 轮，细扫每点 25 轮</text>
+<text class="cz-flow-key" x="73" y="391">处理</text>
+<text class="cz-flow-copy" x="140" y="391">先找集体 P00 的粗扫最低点，再在附近细扫</text>
+<text class="cz-flow-key" x="73" y="411">输出</text>
+<text class="cz-flow-copy" x="140" y="411">实测最低点 f₀、共振曲线和有效双装载数</text>
+<rect x="48" y="484" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="484" width="930" height="126" rx="14" fill="var(--color-secondary-fill)" stroke="var(--color-secondary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="514">2  测集体 Rabi</text>
+<text class="cz-flow-key" x="73" y="537">准备</text>
+<text class="cz-flow-copy" x="140" y="537">1013 固定在当次测得的 f₀</text>
+<text class="cz-flow-key" x="73" y="557">输入</text>
+<text class="cz-flow-copy" x="140" y="557">从 5 ns 开始，步长 25 ns，扫 21 点，每点 20 轮</text>
+<text class="cz-flow-key" x="73" y="577">处理</text>
+<text class="cz-flow-copy" x="140" y="577">拟合阻尼振荡，按集体频率、双通系数及经验值计算 f₁</text>
+<text class="cz-flow-key" x="73" y="597">输出</text>
+<text class="cz-flow-copy" x="140" y="597">集体 Rabi 周期、首次回升时间、第三步的 f₁</text>
+<rect x="48" y="670" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="670" width="930" height="126" rx="14" fill="var(--color-secondary-fill)" stroke="var(--color-secondary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="700">3  扫频率与相位</text>
+<text class="cz-flow-key" x="73" y="723">准备</text>
+<text class="cz-flow-copy" x="140" y="723">用首次回升时间定每段脉宽，取最近的 5 ns</text>
+<text class="cz-flow-key" x="73" y="743">输入</text>
+<text class="cz-flow-copy" x="140" y="743">f₁ +0.05 至 +0.30 MHz，6 个频点 × 12 个相位 × 50 组</text>
+<text class="cz-flow-key" x="73" y="763">处理</text>
+<text class="cz-flow-copy" x="140" y="763">每个频率固定一次，K9 触发 NI 步进。按跨相位 P00 方差选频</text>
+<text class="cz-flow-key" x="73" y="783">输出</text>
+<text class="cz-flow-copy" x="140" y="783">六条 P00 曲线和方差，选定 f₂ 及待复核相位</text>
+<rect x="48" y="856" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="856" width="930" height="126" rx="14" fill="var(--color-secondary-fill)" stroke="var(--color-secondary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="886">4  复核门脉宽和相位</text>
+<text class="cz-flow-key" x="73" y="909">准备</text>
+<text class="cz-flow-copy" x="140" y="909">固定 f₂，使用第三步得到的初始相位</text>
+<text class="cz-flow-key" x="73" y="929">输入</text>
+<text class="cz-flow-copy" x="140" y="929">5 ns 网格精扫每点 12 轮，双脉冲复核每个相位 24 轮</text>
+<text class="cz-flow-key" x="73" y="949">处理</text>
+<text class="cz-flow-copy" x="140" y="949">先找回升峰，再在候选相位和邻近角度核对双脉冲回捕</text>
+<text class="cz-flow-key" x="73" y="969">输出</text>
+<text class="cz-flow-copy" x="140" y="969">通过回捕下限的工作点，两个等长脉冲 τ 和最终相位</text>
+<rect x="48" y="1042" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="1042" width="930" height="126" rx="14" fill="var(--color-secondary-fill)" stroke="var(--color-secondary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="1072">5  校准 Z 补偿</text>
+<text class="cz-flow-key" x="73" y="1095">准备</text>
+<text class="cz-flow-copy" x="140" y="1095">切换内置 Z 时序，ARM 仍用 mode 999，确认微波和 780 吹飞设置</text>
+<text class="cz-flow-key" x="73" y="1115">输入</text>
+<text class="cz-flow-copy" x="140" y="1115">第四步工作点、共享变量表中的微波脉宽及 t_ramsey</text>
+<text class="cz-flow-key" x="73" y="1135">处理</text>
+<text class="cz-flow-copy" x="140" y="1135">粗扫和细扫吹飞奇态率、找首峰，最后做无吹飞对照</text>
+<text class="cz-flow-key" x="73" y="1155">输出</text>
+<text class="cz-flow-copy" x="140" y="1155">补偿时长、奇态率和无吹飞双原子存活</text>
+<rect x="48" y="1228" width="930" height="126" rx="14" fill="var(--mask)"/>
+<rect x="48" y="1228" width="930" height="126" rx="14" fill="var(--color-tertiary-fill)" stroke="var(--color-tertiary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="72" y="1258">显示结果与留档</text>
+<text class="cz-flow-key" x="73" y="1281">准备</text>
+<text class="cz-flow-copy" x="140" y="1281">配置可写的数据保存目录</text>
+<text class="cz-flow-key" x="73" y="1301">输入</text>
+<text class="cz-flow-copy" x="140" y="1301">各步的统计、原始计数、时序快照和停止状态</text>
+<text class="cz-flow-key" x="73" y="1321">处理</text>
+<text class="cz-flow-copy" x="140" y="1321">按日期和本次运行时间建独立目录，逐步写入结果和图</text>
+<text class="cz-flow-key" x="73" y="1341">输出</text>
+<text class="cz-flow-copy" x="140" y="1341">工作点、五幅图、参数与计数文件，供之后核对</text>
+<rect x="1046" y="112" width="406" height="148" rx="14" fill="var(--mask)"/>
+<rect x="1046" y="112" width="406" height="148" rx="14" fill="var(--color-primary-fill)" stroke="var(--color-primary-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="1070" y="144">参考点单独试测</text>
+<text class="cz-flow-side" x="1070" y="171">准备 选与当前 ARM 对应的参考时序</text>
+<text class="cz-flow-side" x="1070" y="193">输入 脉宽、频率、相位、组数和读出阈值</text>
+<text class="cz-flow-side" x="1070" y="215">处理 在固定参数下采集一次测量块</text>
+<text class="cz-flow-side" x="1070" y="237">输出 单原子和双原子回捕及原始数据</text>
+<rect x="1046" y="329" width="406" height="190" rx="14" fill="var(--mask)"/>
+<rect x="1046" y="329" width="406" height="190" rx="14" fill="var(--color-neutral-fill)" stroke="var(--color-neutral-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="1070" y="361">每个采集块怎么走</text>
+<text class="cz-flow-side" x="1070" y="388">输入 当前的测点表与固定计数阈值</text>
+<text class="cz-flow-side" x="1070" y="410">FPGA SDK 编译并执行时序</text>
+<text class="cz-flow-side" x="1070" y="432">采集 SDK 封存 ARM 的串口原始计数</text>
+<text class="cz-flow-side" x="1070" y="454">分析 SDK 核对事务、顺序和行数</text>
+<text class="cz-flow-side" x="1070" y="476">输出 每个点的有效数、成功数和诊断日志</text>
+<rect x="1046" y="670" width="406" height="160" rx="14" fill="var(--mask)"/>
+<rect x="1046" y="670" width="406" height="160" rx="14" fill="var(--color-connector-fill)" stroke="var(--color-connector-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="1070" y="702">相位步进的触发链</text>
+<text class="cz-flow-side" x="1070" y="729">准备 启用 420 的 NI 触发步进</text>
+<text class="cz-flow-side" x="1070" y="751">输入 FPGA K9 的每轮上升沿</text>
+<text class="cz-flow-side" x="1070" y="773">处理 NI ctr0 / PFI0 → DG4000 CH2</text>
+<text class="cz-flow-side" x="1070" y="795">输出 相位写入、回读、触发计数与用时</text>
+<rect x="1046" y="1004" width="406" height="157" rx="14" fill="var(--mask)"/>
+<rect x="1046" y="1004" width="406" height="157" rx="14" fill="var(--color-alert-fill)" stroke="var(--color-alert-stroke)" stroke-width="1.7"/>
+<text class="cz-flow-heading" x="1070" y="1036">任一步停止或校准未完成</text>
+<text class="cz-flow-side" x="1070" y="1063">输入 手动停止、采集故障或某步无结果</text>
+<text class="cz-flow-side" x="1070" y="1085">处理 等待 FPGA 停止并封存采集</text>
+<text class="cz-flow-side" x="1070" y="1107">输出 停止原因、已完成的图和原始数据</text>
+<text class="cz-flow-side" x="1070" y="1129">停止的采集块供排查，完整块用于选参</text>
+</svg>
+<figcaption>左侧是一键校准主线。固定参考点、采集块内部的数据流和停止后的归档在右侧。</figcaption>
+</figure>
+</details>
+</section>
+
+<section id="steps">
+<h2>五步校准的准备、输入、处理与输出</h2>
+<div class="table-wrap"><table class="stages"><thead><tr><th>步骤</th><th>准备</th><th>输入</th><th>处理</th><th>输出</th></tr></thead><tbody>
+<tr><td><strong>1 · 1013 共振</strong></td><td>默认 <code>PSK_addr</code>，可换成自己的时序。420 脉宽默认 80 ns，可改或跟随共享变量表。</td><td>107–113 MHz，粗扫步长 0.30 MHz，每点 16 轮。围绕粗扫最低点细扫，通常为 ±2.40 MHz、步长 0.20 MHz，每点 25 轮。</td><td>根据集体双原子 P00 找粗扫最低点，再取细扫的实测最低点。</td><td>共振频率 <var>f₀</var>、粗细扫曲线和最低点的计数分母。</td></tr>
+<tr><td><strong>2 · 集体 Rabi</strong></td><td>1013 固定在 <var>f₀</var>，保持单段 420 脉冲。</td><td>5 至 505 ns，每隔 25 ns，共 21 个脉宽，每个 20 轮。</td><td>按有效双装载数拟合集体 P00 的阻尼振荡。由周期算集体 Rabi 频率，再折算出 1013 的扫描中心。</td><td>集体周期 <var>T₂</var>、首次回升时间和 <var>f₁</var>。首次回升时间取最近的 5 ns 后用于第三步。</td></tr>
+<tr><td><strong>3 · 频率与相位</strong></td><td>使用当次 <var>f₁</var>，每个频率固定一次，启用 NI 时由 K9 推进相位。</td><td><var>f₁</var> +0.05 至 +0.30 MHz，步长 0.05 MHz。每频率扫 0°–165° 共 12 个角度，每角度 50 组。</td><td>比较每个频率在全部相位的双原子 P00 方差。选最小值，同方差时取平均 P00 更高者。该频率下以单原子回捕率最高的实测相位作候选。</td><td>6 条 P00 曲线、各频率方差、选中的 <var>f₂</var> 和候选相位。</td></tr>
+<tr><td><strong>4 · 脉宽与相位复核</strong></td><td>固定 <var>f₂</var>，使用第三步的候选相位。</td><td>在补偿了失谐的脉宽中心附近按 5 ns 网格精扫，每点 12 轮。双脉冲复核每个相位 24 轮。</td><td>先在单脉冲曲线上找回升峰，再以两个等长脉冲复核候选相位及其邻近 ±15°。从满足双原子回捕率下限的结果中选择单原子回捕率最高者。通用下限为 85%，可改。</td><td>最终脉宽与相位，<code>t_PSK=τ</code>、<code>t_420=2τ</code>，并保存复核计数。</td></tr>
+<tr><td><strong>5 · Z 补偿</strong></td><td>ARM 继续用 999，程序自动选内置 <code>CZ_Z_BLOWAWAY_999.fseq</code>。共享变量表给出前段 π/2、后段 π/4 微波脉宽。</td><td>第四步的频率、相位和门脉宽。用 780 吹飞扫 <code>t_ramsey</code>。粗扫／细扫／无吹飞对照分别为 12／24／24 轮。</td><td>先从 5–305 ns 按 20 ns 步长找奇态率首峰，必要时扩扫，再用 5 ns 网格细扫并做同参数无吹飞对照。</td><td>Z 补偿时长、吹飞奇态率与无吹飞双原子存活。校准结束后界面提示 Bell 态待验证。</td></tr>
+</tbody></table></div>
+<p><var>f₁</var> 的计算使用拟合周期原值。若 <var>T₂</var> 以 ns 计，集体 Rabi 频率为 <code>1000 / T₂</code> MHz，再除以 √2，乘经验系数 <strong>0.377371</strong>，并因 1013 AOM 双通除以 2。这个 RF 失谐从 <var>f₀</var> 扣除后得到 <var>f₁</var>。</p>
+<h3>每一步可改的参数</h3>
+<div class="table-wrap"><table><thead><tr><th>步骤</th><th>界面排版和默认值</th></tr></thead><tbody>
+<tr><td>1 · 1013 共振</td><td>2×2。首行是粗扫起点 107 MHz、终点 113 MHz。第二行是粗扫步长 0.30 MHz、采集轮数。同一格可分别设置粗扫 16 轮和细扫 25 轮。</td></tr>
+<tr><td>2 · 集体 Rabi</td><td>1×3。21 个脉宽点、25 ns 步长、每点 20 轮。第一个脉宽固定为 5 ns。</td></tr>
+<tr><td>3 · 频率与相位</td><td>两行各三列。上行是相对 <var>f₁</var> 的频率起点 +0.05 MHz、步长 +0.05 MHz、6 个频点。下行是 PSK 相位起点 0°、步长 15°、12 个相位点。每个频率与相位的 50 组单独一行。频率和相位步长可以填负数，程序按设定顺序采集。</td></tr>
+<tr><td>4 · 脉宽复核</td><td>1×3。脉宽精扫每点 12 轮、双脉冲复核每相位 24 轮、双脉冲回捕率下限 85%。</td></tr>
+<tr><td>5 · Z 补偿</td><td>1×3。粗扫每点 12 轮、细扫每点 24 轮、无吹飞对照 24 轮。</td></tr>
+</tbody></table></div>
+<p>失谐经验系数 0.377371 在「共享校准参数」里。光子计数分组和固定阈值在「光子计数读出」里。</p>
+</section>
+
+<section id="tools">
+<h2>独立功能和仪器联动</h2>
+<h3>参考点试测</h3>
+<p>在「参考点测试」填写固定的 420 每段脉宽、1013 频率、PSK 相位和采样数，再指定和当前 ARM 流程匹配的 <code>.fseq</code>、每次读出行数、装载与末次读出行，以及相应的固定阈值。参考点读出行号从 0 开始，<code>-1</code> 对应最后一行。结果显示该点的单原子回捕和双原子存活。</p>
+<h3>1013 与 420 的两条联动</h3>
+<ul>
+<li><strong>1013 外触发扫频</strong>用于第一步。启用时，程序先给 SSG 应用和读回扫描配置，再布防，随后启动 FPGA。粗扫、细扫各采一个扫描块，各自结束后恢复固定频率模式。关闭该项时，由软件逐频点设频。</li>
+<li><strong>420 NI 步进</strong>用于第三步。FPGA 的 <code>frequency_scan</code>（实验机 K9）每轮通过 <code>PFI0</code> 上升沿推进 DG4000 CH2 的 PSK 相位。设备中心的手动联动先停止，由优化器占用 <code>ctr0</code>。有多台 NI 设备时，在基础设置输入计数设备的完整名称。按默认轮数，一个频点应实收并写入 <strong>600</strong> 次。关闭该项时，由优化器逐相位设值和采集。</li>
+<li><strong>空闲串口交接</strong>通过基础设置中的「启动支持空闲串口交接的 FPGA 界面」启用。这个 FPGA 窗口仅在设备和采集都空闲时让出控制串口，优化器释放后会尝试重新连接。</li>
+</ul>
+</section>
+
+<section id="data">
+<h2>数据怎么看、保存在哪里</h2>
+<p>一键校准每组有三行 24 路计数。第一行重排前计数随原始数据保存。第二行用固定阈值确定重排后是否装载，第三行用固定阈值统计回捕或吹飞结果。双原子 P00 的分母是第二行两只原子都装载的事件，分子是这些事件里第三行仍两只都亮的事件。三对原子先分别计数，再将分子、分母分别加总。单原子回捕以对应通道的有效装载为分母。</p>
+<p>「本次记录」和曲线区用于查看当前运行。数据目录按日分组，如 <code>20261202/20261202_090813</code>。同一秒启动的下一次运行会加后缀。</p>
+<div class="table-wrap"><table><thead><tr><th>文件</th><th>用途</th></tr></thead><tbody>
+<tr><td><code>calibration.json</code></td><td>本轮设置与固定计数阈值、起点、各步结果与耗时、中止原因，以及续跑时沿用的来源目录。</td></tr>
+<tr><td><code>calibration-measurements.jsonl</code></td><td>完整测量块的频率、角度、脉宽、轮数和计数。可以用来重新出图或复核算法。</td></tr>
+<tr><td><code>resonance.svg</code> 等五张 SVG</td><td>已形成的共振、Rabi、相位、脉宽和 Z 补偿图。</td></tr>
+<tr><td><code>hardware/block-XXXX/</code></td><td>每块的请求、实际仪器读回、NI 计数、原始串口日志、执行快照和分析报告。</td></tr>
+<tr><td><code>run-error.txt</code></td><td>部分采集开始前的错误记录，例如 FPGA SDK 路径填写错误。</td></tr>
+</tbody></table></div>
+<p>续跑会新建目录，存入沿用的结果和已有曲线，再记录本轮新测的原始数据。前几步的原始计数保存在它们各自的来源目录。</p>
+</section>
+
+<section id="diagnosis">
+<h2>常见停点</h2>
+<div class="table-wrap"><table><thead><tr><th>现象</th><th>先查</th></tr></thead><tbody>
+<tr><td>刚开始就异常</td><td>核对 FPGA、串口采集和分析 SDK 的目录版本、板卡工程、共享变量表及 VISA 读回。若有 <code>run-error.txt</code>，先看其中的具体路径或错误。</td></tr>
+<tr><td>相位扫描显示 NI 实收 0</td><td>用设备中心独立计数检查 K9 到 <code>PFI0</code> 的触发。核对使用同一个 NI 设备及 <code>ctr0</code>，并检查是否已有手动联动占用。查看本块 <code>point.json</code>。</td></tr>
+<tr><td>第三步有曲线，第四步未完成</td><td>看最后一个完成阶段和具体原因。第三步按跨相位方差选频，双脉冲回捕率下限用于第四步的实测复核。</td></tr>
+<tr><td>手动停止</td><td>等 FPGA 停止确认和串口封存。使用已经完成的测量块复核结果，未完成块的原始数据可用于排查。</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="integrations">
+<h2>仪器接口附录</h2>
+<details><summary>展开 VISA 配置与自定义连接器</summary>
+<p>标准配置读取 Lab Control Center 的 <code>devices.json</code> 或包含设备定义的配置导出文件，通过 64 位 VISA 访问仪器。420 的 CH2 设为外部 PSK，两路通道保持独立。1013 固定频率控制要求 RF 开启，扫描在固定频率工作时关闭。</p>
+<p>自定义仪器命令接受由可执行文件完整路径和参数组成的 JSON 数组。</p>
+<pre>["C:/Python313/python.exe", "D:/Lab/instrument_bridge.py"]</pre>
+<p>同时填写设备配置时，VISA 管理 420，连接器接收 1013 的 <code>{"operation":"readback"}</code> 或 <code>{"operation":"set_and_readback","frequency_mhz":110.50}</code>。</p>
+<pre>{"frequency_mhz":110.50,"settled":true}</pre>
+<p>使用合用连接器时，设备配置栏可留空。设参请求额外带 <code>phase_deg</code>，返回值同时包含实际 <code>frequency_mhz</code>、<code>phase_deg</code> 和 <code>settled</code>。两个模式均用 UTF-8 标准输入与输出传 JSON，成功时返回退出码 0。1013 外触发扫频需要标准仪器配置，420 NI 步进需要 420 的 VISA 配置。</p>
+</details>
+</section>
+</details>
+</main>
+</body>
+</html>
