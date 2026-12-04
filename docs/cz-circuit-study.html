@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CZ 门研究笔记 · Bell、回波优化与 RB</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --paper: #f4f5f0; --panel: #fff; --ink:#1e2d2b; --muted:#4f625d;
+  --rule:#d3ded7; --accent:#075b50; --wash:#e9f4ef;
+  --mw:#e2ebfb; --mw-line:#3c638d; --z:#faeecf; --z-line:#826318;
+  --cz:#dfeeea; --cz-line:#196450; --measure:#edf0f0; --measure-line:#526864;
+}
+@media (prefers-color-scheme:dark) {
+  :root { --paper:#111d1c; --panel:#192724; --ink:#eef4ee; --muted:#c0d0c7;
+  --rule:#364b44; --accent:#8fdfc8; --wash:#203c34;
+  --mw:#243b54; --mw-line:#9cbce0; --z:#463a20; --z-line:#f3ce73;
+  --cz:#234139; --cz-line:#91d6be; --measure:#2b3c3a; --measure-line:#b2cbca; }
+}
+* { box-sizing:border-box }
+body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.75 system-ui,"Microsoft YaHei","PingFang SC",sans-serif }
+main { width:min(1060px,calc(100% - 32px)); margin:0 auto 60px }
+header { padding:56px 0 22px; border-bottom:1px solid var(--rule) }
+header h1 { font-size:clamp(29px,5vw,54px); line-height:1.2; margin:0 0 16px; letter-spacing:-.035em }
+h2 { font-size:clamp(23px,3vw,31px); margin:0 0 17px; line-height:1.3 }
+h3 { font-size:19px; margin:24px 0 9px; line-height:1.4 }
+p,ol,ul { margin:9px 0 15px }
+li + li { margin-top:5px }
+a { color:var(--accent); text-underline-offset:3px }
+nav { display:flex; flex-wrap:wrap; gap:8px 20px; padding:13px 0; border-bottom:1px solid var(--rule) }
+section { margin:30px 0 0; background:var(--panel); border:1px solid var(--rule); border-radius:13px; padding:clamp(14px,3vw,30px); scroll-margin-top:14px }
+small,.sub,figcaption { color:var(--muted) }
+.note,.formula { background:var(--wash); border-left:3px solid var(--accent); padding:9px 14px; border-radius:3px 8px 8px 3px }
+.formula { font:16px/1.65 "Cascadia Code",Consolas,monospace; overflow-wrap:anywhere }
+.table { overflow-x:auto; margin:12px 0 20px }
+table { width:100%; border-collapse:collapse; font-size:15px }
+td,th { text-align:left; vertical-align:top; border-bottom:1px solid var(--rule); padding:8px 10px; min-width:80px }
+th { color:var(--accent) }
+figure { margin:10px 0 19px }
+.diagram { display:block; max-width:100%; overflow:auto; background:var(--paper); border:1px solid var(--rule); border-radius:8px }
+.diagram svg { display:block; width:100%; height:auto; min-width: min(100%, 540px); color:var(--ink) }
+.diagram text { fill:var(--ink); font:15px "Cascadia Code","Microsoft YaHei",sans-serif }
+.diagram .wire { stroke:var(--muted); stroke-width:1.5 }
+.diagram .bracket { stroke:var(--muted); stroke-width:1.2; fill:none }
+.diagram .mw { fill:var(--mw); stroke:var(--mw-line) }
+.diagram .z { fill:var(--z); stroke:var(--z-line) }
+.diagram .cz { fill:var(--cz); stroke:var(--cz-line) }
+.diagram .m { fill:var(--measure); stroke:var(--measure-line) }
+.diagram .dot { fill:var(--cz-line) }
+.diagram .annotation { fill:var(--muted); font-size:12px }
+figcaption { font-size:14px; margin:4px 2px }
+form { display:flex; flex-wrap:wrap; align-items:center; column-gap:15px; row-gap:5px; margin:9px 0 }
+input,select { accent-color:var(--accent) }
+output { font-weight:650; color:var(--accent) }
+details { border-top:1px solid var(--rule); padding:10px 0 }
+summary { cursor:pointer; color:var(--accent); font-weight:600 }
+@media(max-width:600px) { header { padding-top:34px } .diagram svg { min-width:540px } }
+@media print { body { background:white; color:#121212 } main { width:100%; margin:0 } header { padding-top:0 } nav,form { display:none } figure,table { break-inside:avoid } section { padding:9px } }
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>CZ 门研究笔记</h1>
+<p class="sub">从优化器的 Bell 态保真度，到 Radnaev、Saffman 等人的回波目标和双比特基准测试</p>
+</header>
+<nav aria-label="章节"><a href="#bell">现有 Bell 测量</a><a href="#paper">论文线路清单</a><a href="#echo">图 3(d) 回波</a><a href="#optimizer">贝叶斯优化</a><a href="#rb">RB 设计</a><a href="#refs">依据与复现</a></nav>
+
+<section id="bell">
+<h2>1　现在的 40.5% 是怎么算出来的</h2>
+<p><strong>40.53% 是双原子留存条件下，与固定目标 |Φ⁺⟩=(|00⟩+|11⟩)/√2 的重叠。</strong>界面另报人口线路的双原子留存 77/113=68.14%。一次实验把 CZ、制备、Z 补偿、分析脉冲和读出都串在一起，因此该重叠反映整条 Bell 线路，不能直接换算成单次 CZ 平均门保真度。</p>
+<h3>从制备到读出</h3>
+<p>MODE 190 先测已知的 |11⟩ 和全局 X(π) 制成的 |00⟩，用每个通道的计数分布校准内态亮暗阈值和亮态映射。本次标定中亮态对应 |1⟩。</p>
+<figure class="diagram"><svg viewBox="0 0 940 276" role="img" aria-labelledby="read01-title"><title id="read01-title">亮态标定；暗态标定</title><text x="470" y="24" text-anchor="middle" class="">亮态标定</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">|1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">|1⟩</text>
+<rect x="493" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="493" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="514" y="71" text-anchor="middle" class="">M</text>
+<rect x="493" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="493" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="514" y="111" text-anchor="middle" class="">M</text>
+<text x="470" y="162" text-anchor="middle" class="">暗态标定</text>
+<line x1="98" y1="204" x2="924" y2="204" class="wire"/>
+<text x="50" y="209" text-anchor="middle" class="">|1⟩</text>
+<line x1="98" y1="244" x2="924" y2="244" class="wire"/>
+<text x="50" y="249" text-anchor="middle" class="">|1⟩</text>
+<rect x="288" y="191" width="54" height="66" rx="5" fill="var(--paper)"/>
+<rect x="288" y="191" width="54" height="66" rx="5" class="mw"/>
+<text x="315" y="229" text-anchor="middle" class="">X(π)</text>
+<rect x="692" y="191" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="692" y="191" width="42" height="26" rx="5" class="m"/>
+<text x="713" y="209" text-anchor="middle" class="">M</text>
+<rect x="692" y="231" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="692" y="231" width="42" height="26" rx="5" class="m"/>
+<text x="713" y="249" text-anchor="middle" class="">M</text></svg></figure>
+<p>Bell 线路从光泵制备 |11⟩ 起步。先做全局 X(π/2) 让四个基态都有振幅，再做里德堡门和第 9 步得到的共同 Z 补偿，最后用全局 X(π/4) 映射到偶 Bell 基。直接读出得到人口，另取一批相同制备的样本加分析旋转测相干。若补偿后的门等效于标准 CZ，且微波角度与相位正确，人口线路输出 |Φ⁺⟩，相差一个全局相位。</p>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="bell-pop-title"><title id="bell-pop-title">人口线路 · 理想目标 Φ⁺</title><text x="470" y="24" text-anchor="middle" class="">人口线路 · 理想目标 Φ⁺</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">|1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">|1⟩</text>
+<rect x="162.6" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="162.6" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="195.6" y="91" text-anchor="middle" class="">X(π/2)</text>
+<line x1="354.8" y1="66" x2="354.8" y2="106" class="wire"/>
+<circle cx="354.8" cy="66" r="5" class="dot"/>
+<circle cx="354.8" cy="106" r="5" class="dot"/>
+<text x="372.8" y="90" text-anchor="middle" class="annotation">U</text>
+<rect x="478" y="53" width="72" height="66" rx="5" fill="var(--paper)"/>
+<rect x="478" y="53" width="72" height="66" rx="5" class="z"/>
+<text x="514" y="91" text-anchor="middle" class="">Z 补偿</text>
+<rect x="640.2" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="640.2" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="673.2" y="91" text-anchor="middle" class="">X(π/4)</text>
+<rect x="811.4" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="71" text-anchor="middle" class="">M</text>
+<rect x="811.4" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="111" text-anchor="middle" class="">M</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="bell-phase-title"><title id="bell-phase-title">宇称线路 · 共同 Z 扫相位</title><text x="470" y="24" text-anchor="middle" class="">宇称线路 · 共同 Z 扫相位</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">|1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">|1⟩</text>
+<rect x="139.857" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="139.857" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="172.857" y="91" text-anchor="middle" class="">X(π/2)</text>
+<line x1="286.571" y1="66" x2="286.571" y2="106" class="wire"/>
+<circle cx="286.571" cy="66" r="5" class="dot"/>
+<circle cx="286.571" cy="106" r="5" class="dot"/>
+<text x="304.571" y="90" text-anchor="middle" class="annotation">U</text>
+<rect x="364.286" y="53" width="72" height="66" rx="5" fill="var(--paper)"/>
+<rect x="364.286" y="53" width="72" height="66" rx="5" class="z"/>
+<text x="400.286" y="91" text-anchor="middle" class="">Z 补偿</text>
+<rect x="481" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="481" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="514" y="91" text-anchor="middle" class="">X(π/4)</text>
+<rect x="600.714" y="53" width="54" height="66" rx="5" fill="var(--paper)"/>
+<rect x="600.714" y="53" width="54" height="66" rx="5" class="z"/>
+<text x="627.714" y="91" text-anchor="middle" class="">Z(φ)</text>
+<rect x="708.429" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="708.429" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="741.429" y="91" text-anchor="middle" class="">X(π/2)</text>
+<rect x="834.143" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="834.143" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="855.143" y="71" text-anchor="middle" class="">M</text>
+<rect x="834.143" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="834.143" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="855.143" y="111" text-anchor="middle" class="">M</text></svg></figure>
+<p>每次循环记录 8 行，重排前外态 5 ms、重排后外态 5 ms、连续 5 个 1 ms 内态窗口、最后外态 5 ms。程序用第 2 行确认双装载，用第 8 行确认双留存。对留存的每对原子，用第 3–7 行逐窗按阈值形成 00、01、10、11 四类。总体结果先跨原子对合并计数，再做拟合。</p>
+<figure class="diagram"><svg viewBox="0 0 940 112" role="img" aria-labelledby="readout-title"><title id="readout-title">同一循环的计数顺序</title><text x="470" y="24" text-anchor="middle" class="">同一循环的计数顺序</text>
+<line x1="10" y1="80" x2="924" y2="80" class="wire"/>
+<rect x="47.6667" y="67" width="108" height="26" rx="5" fill="var(--paper)"/>
+<rect x="47.6667" y="67" width="108" height="26" rx="5" class="m"/>
+<text x="101.667" y="85" text-anchor="middle" class="">重排前 5 ms</text>
+<rect x="219" y="67" width="60" height="26" rx="5" fill="var(--paper)"/>
+<rect x="219" y="67" width="60" height="26" rx="5" class="cz"/>
+<text x="249" y="85" text-anchor="middle" class="">重排</text>
+<rect x="342.333" y="67" width="108" height="26" rx="5" fill="var(--paper)"/>
+<rect x="342.333" y="67" width="108" height="26" rx="5" class="m"/>
+<text x="396.333" y="85" text-anchor="middle" class="">重排后 5 ms</text>
+<rect x="495.667" y="67" width="96" height="26" rx="5" fill="var(--paper)"/>
+<rect x="495.667" y="67" width="96" height="26" rx="5" class="mw"/>
+<text x="543.667" y="85" text-anchor="middle" class="">相干线路</text>
+<rect x="637" y="67" width="108" height="26" rx="5" fill="var(--paper)"/>
+<rect x="637" y="67" width="108" height="26" rx="5" class="z"/>
+<text x="691" y="85" text-anchor="middle" class="">内态 5×1 ms</text>
+<rect x="793.333" y="67" width="90" height="26" rx="5" fill="var(--paper)"/>
+<rect x="793.333" y="67" width="90" height="26" rx="5" class="m"/>
+<text x="838.333" y="85" text-anchor="middle" class="">外态 5 ms</text></svg></figure>
+<h3>用这次原始计数复算</h3>
+<div class="table"><table>
+<thead><tr><th>步骤</th><th>输入与处理</th><th>本次结果</th></tr></thead>
+<tbody>
+<tr><td>人口</td><td>50 个独立循环，合计 113 个双装载原子对事件，其中 77 个双留存。共 385 个内态对窗口。</td><td>00、01、10、11 计数为 169、49、69、98。P<sub>even</sub>=267/385=69.35%。</td></tr>
+<tr><td>宇称</td><td>12 个分析相位，每相位 30 个独立循环。每点 Π=P<sub>00</sub>+P<sub>11</sub>−P<sub>01</sub>−P<sub>10</sub>。实际横坐标由量化后的 Z 脉宽换算。</td><td>加权最小二乘得到 a=0.01801、c=−0.11704、s=0.33848。</td></tr>
+<tr><td>固定目标</td><td>理想 |Φ⁺⟩ 在这条分析线路下给 Π(φ)=−cos(2φ)。−c 对应目标所需的实相干项。</td><td>F<sub>Φ⁺</sub>=(0.693506+0.117039)/2=<strong>40.53%</strong>。</td></tr>
+<tr><td>自由相位</td><td>振幅 C=√(c²+s²)=35.81%。允许目标换成 (|00⟩+e<sup>iβ</sup>|11⟩)/√2，并在同一批数据上选择 β。</td><td>F<sub>phase-opt</sub>=(P<sub>even</sub>+C)/2=52.58%。这一步是后处理，实验上改 Z 后仍需重测。</td></tr>
+</tbody>
+</table></div>
+<div class="formula">Π(φ)=a+c cos(2φ)+s sin(2φ)　　F<sub>Φ⁺</sub>=(P<sub>even</sub>−c)/2</div>
+<p>分析 Z 的默认 90°时长是 165 ns。程序将目标时长量化到 5 ns，并把 0 ns 夹到 5 ns，再用 φ=90°×t/165 ns 拟合。两倍相位来自 |00⟩ 和 |11⟩ 在共同 Z 下积累的相对相位。偏置 a 参与拟合，保真度公式使用相干对应的余弦系数。当前没有读出混淆矩阵校正。</p>
+<p class="note">五个内态窗口来自同一原子对、同一次循环，存在相关性。385 是窗口数。做误差条时应在每个相位内以独立实验循环为单位重采样，并保留同一循环的全部窗口与原子对。52.58% 紧贴 50% 的 Bell 纠缠见证门槛，需报告区间和读出系统误差；当前这两个点值本身不足以宣称已验证纠缠。</p>
+<h3>第 11、12 步分别补什么</h3>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="conditional-title"><title id="conditional-title">条件 Ramsey · 各控制初态分别测 CZ 与等时空操作</title><text x="470" y="24" text-anchor="middle" class="">条件 Ramsey · 各控制初态分别测 CZ 与等时空操作</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="137.333" y="53" width="90" height="26" rx="5" fill="var(--paper)"/>
+<rect x="137.333" y="53" width="90" height="26" rx="5" class="mw"/>
+<text x="182.333" y="71" text-anchor="middle" class="">X(π) 或 I</text>
+<rect x="282" y="93" width="66" height="26" rx="5" fill="var(--paper)"/>
+<rect x="282" y="93" width="66" height="26" rx="5" class="mw"/>
+<text x="315" y="111" text-anchor="middle" class="">X(π/2)</text>
+<rect x="388.333" y="53" width="118.667" height="66" rx="5" fill="var(--paper)"/>
+<rect x="388.333" y="53" width="118.667" height="66" rx="5" class="cz"/>
+<text x="447.667" y="91" text-anchor="middle" class="">CZ / 等时 I</text>
+<rect x="553.333" y="93" width="54" height="26" rx="5" fill="var(--paper)"/>
+<rect x="553.333" y="93" width="54" height="26" rx="5" class="z"/>
+<text x="580.333" y="111" text-anchor="middle" class="">Z(φ)</text>
+<rect x="680" y="93" width="66" height="26" rx="5" fill="var(--paper)"/>
+<rect x="680" y="93" width="66" height="26" rx="5" class="mw"/>
+<text x="713" y="111" text-anchor="middle" class="">X(π/2)</text>
+<rect x="824.667" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="824.667" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="845.667" y="71" text-anchor="middle" class="">M</text>
+<rect x="824.667" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="824.667" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="845.667" y="111" text-anchor="middle" class="">M</text></svg></figure>
+<p>条件 Ramsey 分别把 A 准备成 0 或 1，用 B 做 Ramsey，每支都做有 CZ 和等时无 CZ 对照。两支各自扣除对照后的相位之差给条件相位 χ，理想 χ=π 模 2π。控制在 |0⟩ 时的相移给目标 B 的单比特相位 β，交换 A、B 得 α。再用反号的 Z 相位补偿 α、β，符号用实际 Ramsey 扫描确认。对称的共同 Z 补偿可先用来找 Bell 易测点，A、B 的独立相位及串扰要用独立寻址核对。</p>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="hofmann-zx-title"><title id="hofmann-zx-title">ZX 真值表 · A 控制 B</title><text x="470" y="24" text-anchor="middle" class="">ZX 真值表 · A 控制 B</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="144.6" y="53" width="102" height="66" rx="5" fill="var(--paper)"/>
+<rect x="144.6" y="53" width="102" height="66" rx="5" class="mw"/>
+<text x="195.6" y="91" text-anchor="middle" class="">制备 |ab⟩</text>
+<rect x="333.8" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="333.8" y="93" width="42" height="26" rx="5" class="mw"/>
+<text x="354.8" y="111" text-anchor="middle" class="">H</text>
+<line x1="514" y1="66" x2="514" y2="106" class="wire"/>
+<circle cx="514" cy="66" r="5" class="dot"/>
+<circle cx="514" cy="106" r="5" class="dot"/>
+<rect x="652.2" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="652.2" y="93" width="42" height="26" rx="5" class="mw"/>
+<text x="673.2" y="111" text-anchor="middle" class="">H</text>
+<rect x="811.4" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="71" text-anchor="middle" class="">M</text>
+<rect x="811.4" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="111" text-anchor="middle" class="">M</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="hofmann-xz-title"><title id="hofmann-xz-title">XZ 真值表 · B 控制 A</title><text x="470" y="24" text-anchor="middle" class="">XZ 真值表 · B 控制 A</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="144.6" y="53" width="102" height="66" rx="5" fill="var(--paper)"/>
+<rect x="144.6" y="53" width="102" height="66" rx="5" class="mw"/>
+<text x="195.6" y="91" text-anchor="middle" class="">制备 |ab⟩</text>
+<rect x="333.8" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="333.8" y="53" width="42" height="26" rx="5" class="mw"/>
+<text x="354.8" y="71" text-anchor="middle" class="">H</text>
+<line x1="514" y1="66" x2="514" y2="106" class="wire"/>
+<circle cx="514" cy="66" r="5" class="dot"/>
+<circle cx="514" cy="106" r="5" class="dot"/>
+<rect x="652.2" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="652.2" y="53" width="42" height="26" rx="5" class="mw"/>
+<text x="673.2" y="71" text-anchor="middle" class="">H</text>
+<rect x="811.4" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="71" text-anchor="middle" class="">M</text>
+<rect x="811.4" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="111" text-anchor="middle" class="">M</text></svg></figure>
+<p>第 12 步用 ZX 与 XZ 两套互补真值表，各 4 个输入。CZ 前后围绕 X 基那一端做 H，标准 CZ 显示为相应方向的 CNOT。程序将损失算入失败，给出过程保真度界 [max(0,F<sub>ZX</sub>+F<sub>XZ</sub>−1), min(F<sub>ZX</sub>,F<sub>XZ</sub>)]。本次两步都在等待 A/B 寻址标定，运行结果只有 Bell 态数据。<a href="https://doi.org/10.1103/PhysRevLett.94.160504">Hofmann 真值表方法</a></p>
+</section>
+
+<section id="paper">
+<h2>2　Saffman 参与的论文有哪些相关线路</h2>
+<p>这里用 Radnaev 等人的正式版 <i>PRX Quantum</i> 6, 030334。截图左边是 Fig. 3(d) 的 CZ 回波线路，右边是 Fig. 6(b) 的优化分数随评估次数变化。<a href="https://doi.org/10.1103/66s8-jj18">论文 DOI</a></p>
+<div class="table"><table>
+<thead><tr><th>位置</th><th>测量或线路</th><th>输出</th></tr></thead>
+<tbody>
+<tr><td>Fig. 2(a,b)</td><td>全局微波 Rabi、寻址光移 Ramsey</td><td>旋转角与脉宽换算、局部 Z 速率</td></tr>
+<tr><td>Fig. 2(c,d)，VI C</td><td>全局单比特 Clifford RB、局部 RZ 插入 RB</td><td>微波与局部 Z 的基准误差</td></tr>
+<tr><td>Fig. 3(a–c)</td><td>里德堡 Rabi、阻塞谱、相位波形测量</td><td>Ω、阻塞位移、实际相位波形。3(c) 是光学外差测量。</td></tr>
+<tr><td>Fig. 3(d)，Fig. 6，VI D</td><td>双 CZ 回波优化，随后 Ramsey 定单比特补偿</td><td>最大化返回率的脉冲参数，随后确定标准 CZ 的 Z 校正</td></tr>
+<tr><td>Fig. 3(e–g)，VI E–F</td><td>对称双比特 RB、序列末端内态与占据读出</td><td>每 CZ 双原子留存、循环极化和模型辅助保真度</td></tr>
+<tr><td>Fig. 4，VI H</td><td>亮暗 SPAM 对照、NDSSR 和最终占据读出</td><td>亮暗串判及读出损失。GHZ 是另外的应用电路。</td></tr>
+</tbody>
+</table></div>
+<figure class="diagram"><svg viewBox="0 0 940 112" role="img" aria-labelledby="mw-rabi-title"><title id="mw-rabi-title">Fig. 2(a) · 微波 Rabi</title><text x="470" y="24" text-anchor="middle" class="">Fig. 2(a) · 微波 Rabi</text>
+<line x1="98" y1="80" x2="924" y2="80" class="wire"/>
+<text x="50" y="85" text-anchor="middle" class="">|0⟩</text>
+<rect x="270" y="67" width="90" height="26" rx="5" fill="var(--paper)"/>
+<rect x="270" y="67" width="90" height="26" rx="5" class="mw"/>
+<text x="315" y="85" text-anchor="middle" class="">微波 X(t)</text>
+<rect x="692" y="67" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="692" y="67" width="42" height="26" rx="5" class="m"/>
+<text x="713" y="85" text-anchor="middle" class="">M</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 112" role="img" aria-labelledby="z-light-title"><title id="z-light-title">Fig. 2(b) · 寻址光移 Ramsey</title><text x="470" y="24" text-anchor="middle" class="">Fig. 2(b) · 寻址光移 Ramsey</text>
+<line x1="98" y1="80" x2="924" y2="80" class="wire"/>
+<text x="50" y="85" text-anchor="middle" class="">|0⟩</text>
+<rect x="182.5" y="67" width="66" height="26" rx="5" fill="var(--paper)"/>
+<rect x="182.5" y="67" width="66" height="26" rx="5" class="mw"/>
+<text x="215.5" y="85" text-anchor="middle" class="">X(π/2)</text>
+<rect x="369.5" y="67" width="90" height="26" rx="5" fill="var(--paper)"/>
+<rect x="369.5" y="67" width="90" height="26" rx="5" class="z"/>
+<text x="414.5" y="85" text-anchor="middle" class="">寻址 Z(t)</text>
+<rect x="580.5" y="67" width="66" height="26" rx="5" fill="var(--paper)"/>
+<rect x="580.5" y="67" width="66" height="26" rx="5" class="mw"/>
+<text x="613.5" y="85" text-anchor="middle" class="">X(π/2)</text>
+<rect x="791.5" y="67" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="791.5" y="67" width="42" height="26" rx="5" class="m"/>
+<text x="812.5" y="85" text-anchor="middle" class="">M</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 135" role="img" aria-labelledby="one-rb-title"><title id="one-rb-title">Fig. 2(c) · 全局微波参考 RB</title><text x="470" y="24" text-anchor="middle" class="">Fig. 2(c) · 全局微波参考 RB</text>
+<line x1="98" y1="80" x2="924" y2="80" class="wire"/>
+<text x="50" y="85" text-anchor="middle" class="">|0⟩</text>
+<rect x="171.6" y="67" width="48" height="26" rx="5" fill="var(--paper)"/>
+<rect x="171.6" y="67" width="48" height="26" rx="5" class="mw"/>
+<text x="195.6" y="85" text-anchor="middle" class="">C₁</text>
+<rect x="333.8" y="67" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="333.8" y="67" width="42" height="26" rx="5" class="mw"/>
+<text x="354.8" y="85" text-anchor="middle" class="">…</text>
+<rect x="490" y="67" width="48" height="26" rx="5" fill="var(--paper)"/>
+<rect x="490" y="67" width="48" height="26" rx="5" class="mw"/>
+<text x="514" y="85" text-anchor="middle" class="">Cₘ</text>
+<rect x="631.2" y="67" width="84" height="26" rx="5" fill="var(--paper)"/>
+<rect x="631.2" y="67" width="84" height="26" rx="5" class="mw"/>
+<text x="673.2" y="85" text-anchor="middle" class="">Cᵢₙᵥ</text>
+<rect x="811.4" y="67" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="811.4" y="67" width="42" height="26" rx="5" class="m"/>
+<text x="832.4" y="85" text-anchor="middle" class="">M</text>
+<path d="M120 96v7 H589.6v-7" class="bracket"/>
+<text x="354.8" y="120" text-anchor="middle" class="annotation">m 个随机单比特 Clifford</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 135" role="img" aria-labelledby="z-irb-title"><title id="z-irb-title">Fig. 2(d) · 局部 RZ 插入 RB</title><text x="470" y="24" text-anchor="middle" class="">Fig. 2(d) · 局部 RZ 插入 RB</text>
+<line x1="98" y1="80" x2="924" y2="80" class="wire"/>
+<text x="50" y="85" text-anchor="middle" class="">|0⟩</text>
+<rect x="191.5" y="67" width="48" height="26" rx="5" fill="var(--paper)"/>
+<rect x="191.5" y="67" width="48" height="26" rx="5" class="mw"/>
+<text x="215.5" y="85" text-anchor="middle" class="">Cⱼ</text>
+<rect x="357.5" y="67" width="114" height="26" rx="5" fill="var(--paper)"/>
+<rect x="357.5" y="67" width="114" height="26" rx="5" class="z"/>
+<text x="414.5" y="85" text-anchor="middle" class="">寻址 Z(φⱼ)</text>
+<rect x="571.5" y="67" width="84" height="26" rx="5" fill="var(--paper)"/>
+<rect x="571.5" y="67" width="84" height="26" rx="5" class="mw"/>
+<text x="613.5" y="85" text-anchor="middle" class="">Cᵢₙᵥ</text>
+<rect x="791.5" y="67" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="791.5" y="67" width="42" height="26" rx="5" class="m"/>
+<text x="812.5" y="85" text-anchor="middle" class="">M</text>
+<path d="M120 96v7 H510v-7" class="bracket"/>
+<text x="315" y="120" text-anchor="middle" class="annotation">× m，逐层随机 φⱼ</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 112" role="img" aria-labelledby="ryd-title"><title id="ryd-title">Fig. 3(a) · 里德堡 Rabi</title><text x="470" y="24" text-anchor="middle" class="">Fig. 3(a) · 里德堡 Rabi</text>
+<line x1="98" y1="80" x2="924" y2="80" class="wire"/>
+<text x="50" y="85" text-anchor="middle" class="">|1⟩</text>
+<rect x="252" y="67" width="126" height="26" rx="5" fill="var(--paper)"/>
+<rect x="252" y="67" width="126" height="26" rx="5" class="cz"/>
+<text x="315" y="85" text-anchor="middle" class="">双光子激发 t</text>
+<rect x="647" y="67" width="132" height="26" rx="5" fill="var(--paper)"/>
+<rect x="647" y="67" width="132" height="26" rx="5" class="m"/>
+<text x="713" y="85" text-anchor="middle" class="">检测回到 |1⟩</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="blockade-title"><title id="blockade-title">Fig. 3(b) · 邻原子激发条件下的阻塞谱</title><text x="470" y="24" text-anchor="middle" class="">Fig. 3(b) · 邻原子激发条件下的阻塞谱</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="197.667" y="53" width="102" height="26" rx="5" fill="var(--paper)"/>
+<rect x="197.667" y="53" width="102" height="26" rx="5" class="cz"/>
+<text x="248.667" y="71" text-anchor="middle" class="">|1⟩→|r⟩</text>
+<rect x="448" y="93" width="132" height="26" rx="5" fill="var(--paper)"/>
+<rect x="448" y="93" width="132" height="26" rx="5" class="cz"/>
+<text x="514" y="111" text-anchor="middle" class="">激发并扫失谐</text>
+<rect x="731.333" y="93" width="96" height="26" rx="5" fill="var(--paper)"/>
+<rect x="731.333" y="93" width="96" height="26" rx="5" class="m"/>
+<text x="779.333" y="111" text-anchor="middle" class="">状态检测</text></svg></figure>
+<p class="sub">图中单比特 Rabi、寻址 Ramsey 与阻塞谱按实验功能重画。阻塞谱先将邻原子置于里德堡态，再扫目标原子的激发。末端只做占据读出时，须用对照区分激发引起的损失与背景损失。<a href="https://arxiv.org/html/2408.08288v3">全文及 Fig. 2–4</a></p>
+</section>
+
+<section id="echo">
+<h2>3　重点读 Fig. 3(d) 的双 CZ 回波</h2>
+<figure class="diagram"><svg viewBox="0 0 940 161" role="img" aria-labelledby="echo-title"><title id="echo-title">Fig. 3(d) · 未补偿 CZ 回波</title><text x="470" y="24" text-anchor="middle" class="">Fig. 3(d) · 未补偿 CZ 回波</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="146.333" y="53" width="72" height="66" rx="5" fill="var(--paper)"/>
+<rect x="146.333" y="53" width="72" height="66" rx="5" class="mw"/>
+<text x="182.333" y="91" text-anchor="middle" class="">X(3π/2)</text>
+<line x1="315" y1="66" x2="315" y2="106" class="wire"/>
+<circle cx="315" cy="66" r="5" class="dot"/>
+<circle cx="315" cy="106" r="5" class="dot"/>
+<text x="333" y="90" text-anchor="middle" class="annotation">U</text>
+<rect x="420.667" y="53" width="54" height="66" rx="5" fill="var(--paper)"/>
+<rect x="420.667" y="53" width="54" height="66" rx="5" class="mw"/>
+<text x="447.667" y="91" text-anchor="middle" class="">X(π)</text>
+<line x1="580.333" y1="66" x2="580.333" y2="106" class="wire"/>
+<circle cx="580.333" cy="66" r="5" class="dot"/>
+<circle cx="580.333" cy="106" r="5" class="dot"/>
+<text x="598.333" y="90" text-anchor="middle" class="annotation">U</text>
+<rect x="680" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="680" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="713" y="91" text-anchor="middle" class="">X(π/2)</text>
+<rect x="824.667" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="824.667" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="845.667" y="71" text-anchor="middle" class="">M</text>
+<rect x="824.667" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="824.667" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="845.667" y="111" text-anchor="middle" class="">M</text>
+<path d="M252.667 122v7 H642.667v-7" class="bracket"/>
+<text x="447.667" y="146" text-anchor="middle" class="annotation">× m = N(CZ) / 2</text></svg></figure>
+<p>从 |11⟩ 开始。左端 X(3π/2) 等效于 X(−π/2)，制备两个比特的叠加。括号内每块包含两次相同的未补偿里德堡门 U，以及中间一次全局 X(π)。做 m=N<sub>CZ</sub>/2 个块，再用全局 X(π/2) 把相位变回人口差，测有多少双装载事件回到 |11⟩。优化时可同时看保留后的 P<sub>11</sub> 和带损失的总返回分数。图 3(d) 左门标 3π/2，VI D 的概述把两端写为 π/2；复现截图用图中的相位与准备约定。</p>
+<h3>为什么消掉单比特相位，同时还对 χ 敏感</h3>
+<p>假设门脉冲结束时返回计算空间，U 在基底 (00,01,10,11) 上近似对角，四项相位是 (0, β, α, α+β+χ)，已省去全局相位。标准 CZ 要求 χ=π。全局 X(π) 交换 00↔11、01↔10。沿每条路径，两次 U 的相位相加为下表。</p>
+<div class="table"><table><thead><tr><th>入射扇区</th><th>经历的路径</th><th>两次脉冲总相位</th></tr></thead><tbody>
+<tr><td>偶</td><td>00→11 或 11→00</td><td>α+β+χ</td></tr>
+<tr><td>奇</td><td>01→10 或 10→01</td><td>α+β</td></tr>
+</tbody></table></div>
+<div class="formula">U X<sub>g</sub>(π) U ≃ (X⊗X) diag(e<sup>iχ</sup>,1,1,e<sup>iχ</sup>)　　≃ 表示略去全局相位</div>
+<p>两扇区都带同一 α+β，测量只剩偶奇间的 χ。重复块把误差 δ=χ−π 累积到 mδ；最后一个微波把它转成 P<sub>11</sub> 下降。对图中初态和门序，m 为奇数时返回率是 sin²(mχ/2)，m 为偶数时是 cos²(mχ/2)。在 χ≈π 附近两者都等于 cos²(mδ/2)。因此长线路更敏感，同时有更多伪峰。偶数 m 在 χ=0 时也能返回，单测这样的深度无法排除无纠缠区域。单比特相位的抵消要求两次 U 相近、X(π) 翻转正确；随时间变化的误差、损失和非对角误差仍会影响分数。</p>
+<form aria-label="理想回波演示">
+<label for="chi">条件相位 χ</label><input id="chi" type="range" min="0" max="360" value="170"><output id="chi-value" for="chi">170°</output>
+<label for="blocks">重复块 m</label><select id="blocks"><option>1</option><option>2</option><option selected>3</option><option>5</option><option>9</option></select>
+<output id="echo-result" for="chi blocks" aria-live="polite">P₁₁ = 93.30%</output>
+</form>
+<p class="note">迁移到 MODE 190 时，先在同一对原子上比 m=1、3、5（2、6、10 个 CZ）和同等时长的无激发背景。无激发对照看留存，并按其自身的理想微波门序核对输出态。用短深度确认进入 χ≈π 的工作区，再用长深度细分候选参数。优化指标可取成功 |11⟩ 且双留存的分数，分母固定为重排后有效双装载事件，并同时保存双留存率和条件 P<sub>11</sub>。</p>
+</section>
+
+<section id="optimizer">
+<h2>4　论文怎么优化参数，怎么接上我们现有流程</h2>
+<p><strong>论文先稳住激发，再调脉冲形状。</strong>先用 459 nm 的差分光移定短波光的功率，再用 1040 nm 功率定双光子 Rabi，交替复测共振与 Rabi。接着给 1040 nm 加近正弦相位调制 φ(t)≈A₀ sin(ω<sub>mod</sub>t+φ₀)，用回波返回率找未补偿门。相位随时间变化的斜率影响原子所见的瞬时频率；调制初相 φ₀、两能级的失谐和线路末尾的 Z 补偿是三个不同参数。论文在选定波形后才用 Ramsey 定单比特相位校正。<a href="https://journals.aps.org/prxquantum/pdf/10.1103/66s8-jj18#page=10">正式版 VI D</a></p>
+<div class="table"><table><thead><tr><th>论文的六个搜索自由度</th><th>本机映射</th></tr></thead><tbody>
+<tr><td>相位调制幅度、调制频率、相位偏置</td><td>目前双脉冲 PSK 可先只搜索段间相位 deg。三项连续波形参数需要能生成该波形的调制链。</td></tr>
+<tr><td>总里德堡脉冲时长</td><td>以每段 420 脉宽 τ 为自由度，保持两段同宽和 5 ns 网格，现有约定 t<sub>420</sub>=2τ、t<sub>PSK</sub>=τ。</td></tr>
+<tr><td>A/B 两端的有效双光子失谐</td><td>可从共同的 1013 RF 频率着手。仅当两端能独立调整时，才将共同失谐和 A/B 差分失谐都加入。双通换算先在当前光路上核对，模型与日志标明 RF 或光学频率。</td></tr>
+</tbody></table></div>
+<p>论文使用 BoTorch、高斯过程代理模型，沿随机取样、主要搜索、最后微调完成 85 次目标评估。每次选一组参数，跑同一回波线路，保存返回分数，再更新模型。Fig. 6(a,c) 是模型对已采参数点的一维和二维投影。论文这里给出了阶段与模型类型；采集函数、具体轮数和下面的迁移预算作为本研究笔记的设计项。</p>
+<figure class="diagram"><svg viewBox="0 0 940 135" role="img" aria-labelledby="bo-title"><title id="bo-title">适配本机的优化闭环</title><text x="470" y="24" text-anchor="middle" class="">适配本机的优化闭环</text>
+<line x1="10" y1="80" x2="924" y2="80" class="wire"/>
+<rect x="47.6667" y="67" width="108" height="26" rx="5" fill="var(--paper)"/>
+<rect x="47.6667" y="67" width="108" height="26" rx="5" class="mw"/>
+<text x="101.667" y="85" text-anchor="middle" class="">共振与 Rabi</text>
+<rect x="201" y="67" width="96" height="26" rx="5" fill="var(--paper)"/>
+<rect x="201" y="67" width="96" height="26" rx="5" class="cz"/>
+<text x="249" y="85" text-anchor="middle" class="">候选脉冲</text>
+<rect x="345.333" y="67" width="102" height="26" rx="5" fill="var(--paper)"/>
+<rect x="345.333" y="67" width="102" height="26" rx="5" class="cz"/>
+<text x="396.333" y="85" text-anchor="middle" class="">双 CZ 回波</text>
+<rect x="504.667" y="67" width="78" height="26" rx="5" fill="var(--paper)"/>
+<rect x="504.667" y="67" width="78" height="26" rx="5" class="z"/>
+<text x="543.667" y="85" text-anchor="middle" class="">更新 GP</text>
+<rect x="643" y="67" width="96" height="26" rx="5" fill="var(--paper)"/>
+<rect x="643" y="67" width="96" height="26" rx="5" class="m"/>
+<text x="691" y="85" text-anchor="middle" class="">独立复测</text>
+<rect x="790.333" y="67" width="96" height="26" rx="5" fill="var(--paper)"/>
+<rect x="790.333" y="67" width="96" height="26" rx="5" class="z"/>
+<text x="838.333" y="85" text-anchor="middle" class="">定 Z 补偿</text>
+<path d="M179.333 96v7 H613.333v-7" class="bracket"/>
+<text x="396.333" y="120" text-anchor="middle" class="annotation">迭代，回到候选脉冲</text></svg></figure>
+<ol>
+<li><strong>起始点与范围</strong>。用现有第 5–8 步提供参考频率、相位和脉宽。保留候选三维坐标及实际硬件设定值，避免多组连续参数量化到同一设置。先确认该点有 Rabi、短回波可返回、无 CZ 控制稳定。</li>
+<li><strong>采样和噪声</strong>。试运行可从 12–16 个覆盖初始局部范围的点开始，含参考点。每个候选按有效双装载数计算分数；先均衡曝光，再给接近的候选补轮。按循环估计方差，把观测噪声提供给 GP。独立批次交错测参考点，漂移明显时在同批重测候选，避免跨时段把漂移当成参数优势。</li>
+<li><strong>建议点</strong>。例如用带噪声的期望改进 qLogNEI 做最大化。若在 5 ns/RF/deg 网格上落点，离散候选去重后再提议；随时保留已实测的最佳候选。短回波筛选，长回波检验近邻；不同深度保留不同观测标签，分数不直接混拟成同一个目标。</li>
+<li><strong>独立复测</strong>。交错重测前 2–3 个候选和旧点，记录基准漂移与区间。确定未补偿门后用 Ramsey 定 Z，按固定补偿重测 Bell 与 RB。回波用于快速搜索，独立 RB 用于评价最终工作点。</li>
+</ol>
+</section>
+
+<section id="rb">
+<h2>5　RB 怎么做</h2>
+<h3>论文 Fig. 3(e) 的对称 RB</h3>
+<figure class="diagram"><svg viewBox="0 0 940 161" role="img" aria-labelledby="paper-rb-title"><title id="paper-rb-title">Fig. 3(e) · 论文对称 RB 主干</title><text x="470" y="24" text-anchor="middle" class="">Fig. 3(e) · 论文对称 RB 主干</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |0⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |0⟩</text>
+<rect x="137.333" y="53" width="90" height="66" rx="5" fill="var(--paper)"/>
+<rect x="137.333" y="53" width="90" height="66" rx="5" class="mw"/>
+<text x="182.333" y="91" text-anchor="middle" class="">共同 Uⱼ</text>
+<line x1="315" y1="66" x2="315" y2="106" class="wire"/>
+<circle cx="315" cy="66" r="5" class="dot"/>
+<circle cx="315" cy="106" r="5" class="dot"/>
+<rect x="399.667" y="53" width="96" height="66" rx="5" fill="var(--paper)"/>
+<rect x="399.667" y="53" width="96" height="66" rx="5" class="cz"/>
+<text x="447.667" y="91" text-anchor="middle" class="">状态反演</text>
+<rect x="532.333" y="53" width="96" height="66" rx="5" fill="var(--paper)"/>
+<rect x="532.333" y="53" width="96" height="66" rx="5" class="mw"/>
+<text x="580.333" y="91" text-anchor="middle" class="">随机填充</text>
+<rect x="665" y="53" width="96" height="66" rx="5" fill="var(--paper)"/>
+<rect x="665" y="53" width="96" height="66" rx="5" class="mw"/>
+<text x="713" y="91" text-anchor="middle" class="">填充逆门</text>
+<rect x="824.667" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="824.667" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="845.667" y="71" text-anchor="middle" class="">M</text>
+<rect x="824.667" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="824.667" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="845.667" y="111" text-anchor="middle" class="">M</text>
+<path d="M120 122v7 H377.333v-7" class="bracket"/>
+<text x="248.667" y="146" text-anchor="middle" class="annotation">× (N−3)</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="recovery-title"><title id="recovery-title">状态反演 · 4 个旋转、3 个 CZ</title><text x="470" y="24" text-anchor="middle" class="">状态反演 · 4 个旋转、3 个 CZ</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B</text>
+<rect x="148.857" y="53" width="48" height="66" rx="5" fill="var(--paper)"/>
+<rect x="148.857" y="53" width="48" height="66" rx="5" class="mw"/>
+<text x="172.857" y="91" text-anchor="middle" class="">R₁</text>
+<line x1="286.571" y1="66" x2="286.571" y2="106" class="wire"/>
+<circle cx="286.571" cy="66" r="5" class="dot"/>
+<circle cx="286.571" cy="106" r="5" class="dot"/>
+<rect x="376.286" y="53" width="48" height="66" rx="5" fill="var(--paper)"/>
+<rect x="376.286" y="53" width="48" height="66" rx="5" class="mw"/>
+<text x="400.286" y="91" text-anchor="middle" class="">R₂</text>
+<line x1="514" y1="66" x2="514" y2="106" class="wire"/>
+<circle cx="514" cy="66" r="5" class="dot"/>
+<circle cx="514" cy="106" r="5" class="dot"/>
+<rect x="603.714" y="53" width="48" height="66" rx="5" fill="var(--paper)"/>
+<rect x="603.714" y="53" width="48" height="66" rx="5" class="mw"/>
+<text x="627.714" y="91" text-anchor="middle" class="">R₃</text>
+<line x1="741.429" y1="66" x2="741.429" y2="106" class="wire"/>
+<circle cx="741.429" cy="66" r="5" class="dot"/>
+<circle cx="741.429" cy="106" r="5" class="dot"/>
+<rect x="831.143" y="53" width="48" height="66" rx="5" fill="var(--paper)"/>
+<rect x="831.143" y="53" width="48" height="66" rx="5" class="mw"/>
+<text x="855.143" y="91" text-anchor="middle" class="">R₄</text></svg></figure>
+<p>在每对的两个比特上施加相同的 Haar 随机 SU(2) 门，每个后面跟一个补偿后的 CZ。主块有 N−3 个 CZ，反演用 4 个全局旋转和 3 个 CZ，所以总 CZ 深度 N 包括反演。图示版面标 |11⟩，VI E 的拟合明确使用 |00⟩。本页 RB 主干按 VI E 的 |00⟩→|00⟩ 画，离线验证也用这一约定。论文推导中最后一个对角 CZ 在 Z 基测量前不改变人口，省去后保留 3 个。填充块补齐各深度的单比特门数量，最后用全局逆门取消填充。N=0 时省去主块与反演。论文两套单比特门总预算为 20 和 24，实验拟合深度到 20。</p>
+<p>共同全局旋转和对称 CZ 一直从交换对称子空间出发，SWAP 在该子空间上不可见。本方法能高效筛查对称输入上的性能。论文用噪声仿真检验在其误差模型下的代表性；直接把对称线路的衰减当作全四维平均门保真度会引入模型假设。<a href="https://journals.aps.org/prxquantum/pdf/10.1103/66s8-jj18#page=12">正式版 VI E–F</a></p>
+<h3>在同一个 MODE 190 上的首次试测</h3>
+<ol>
+<li><strong>状态和门</strong>。光泵天然制备 |11⟩，前置全局 X(π) 得 |00⟩。对称随机门用可控微波相位/时长，或用已标定的共同 Z 与全局 X 做 Euler 分解。若每个 CZ 的 A/B 相位不同，先用寻址 Z 或已验证的帧更新补偿，再运行对称反演。固定两端初态和分析基，启动前用无 CZ 线路检查全局转动和内态读出。</li>
+<li><strong>生成线路</strong>。离线按深度和随机种子生成门表。Haar SU(2) 可采样四个独立标准高斯变量后归一化为单位四元数。每条线路以四个等角轴全局 R(θ,φ) 和三个标准 CZ 拟合状态反演，目标最小化输出在 01、10、11 的振幅范数。无噪声回归应接近 100%，同时按实际量化脉宽重新计算预测返回。把门表写入一个已有 8 行读出壳，按门表生成其相干段；每个种子只需要参数化实例，不需要手写独立 .fseq。</li>
+<li><strong>试扫预算</strong>。N={0,3,4,6,8,10}，每深度 8 个种子、每种子 20 次独立循环，共 960 个循环。先试一条 N=0 与一条 N=3，再交错深度和种子。根据留存和误差条决定补种子或更深序列。一次随机层可检查编译与连线，测衰减必须用多个深度和多个随机实例。</li>
+<li><strong>读出与归档</strong>。保留重排后双装载筛选，末端记录五窗内态加外态占据。保存种子、目标态、完整门表、含反演的实际 CZ 数、微波脉冲数、FPGA 量化时长、留存及正确计数。逐循环分层重采样，先在随机线路层重抽，再在该线路中重抽循环。</li>
+</ol>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="mode190-rb-title"><title id="mode190-rb-title">MODE 190 · 从本机初态到原子归档</title><text x="470" y="24" text-anchor="middle" class="">MODE 190 · 从本机初态到原子归档</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="168.6" y="53" width="54" height="66" rx="5" fill="var(--paper)"/>
+<rect x="168.6" y="53" width="54" height="66" rx="5" class="mw"/>
+<text x="195.6" y="91" text-anchor="middle" class="">X(π)</text>
+<rect x="297.8" y="53" width="114" height="66" rx="5" fill="var(--paper)"/>
+<rect x="297.8" y="53" width="114" height="66" rx="5" class="cz"/>
+<text x="354.8" y="91" text-anchor="middle" class="">主块 + 反演</text>
+<rect x="457" y="53" width="114" height="66" rx="5" fill="var(--paper)"/>
+<rect x="457" y="53" width="114" height="66" rx="5" class="mw"/>
+<text x="514" y="91" text-anchor="middle" class="">填充 + 逆门</text>
+<rect x="628.2" y="53" width="90" height="66" rx="5" fill="var(--paper)"/>
+<rect x="628.2" y="53" width="90" height="66" rx="5" class="m"/>
+<text x="673.2" y="91" text-anchor="middle" class="">5 窗内态</text>
+<rect x="784.4" y="53" width="96" height="66" rx="5" fill="var(--paper)"/>
+<rect x="784.4" y="53" width="96" height="66" rx="5" class="m"/>
+<text x="832.4" y="91" text-anchor="middle" class="">占据读出</text></svg></figure>
+<p>当前配套的 <a href="verify_cz_circuits.py">理想线路验证脚本</a> 实现了 6 个深度各 8 个种子的状态反演，包含填充和反演。它可先用于验证线路生成；实际控制器的微波相位与长序列触发仍需现场联调。如果一个全局门需要多段脉冲，记录并尽量匹配实际脉冲数或总历时，不能只凭逻辑门个数认定控制开销恒定。</p>
+<h3>从衰减曲线报告哪些数字</h3>
+<div class="formula">双留存　P<sub>ret</sub>(N)=A<sub>r</sub>R<sup>N</sup><br>留存后正确　P<sub>00|ret</sub>(N)=B+A<sub>p</sub>P<sup>N</sup><br>带损失的成功　P<sub>ret and 00</sub>(N)=P<sub>ret</sub>(N) × P<sub>00|ret</sub>(N)</div>
+<p>先独立报告 R、P、拟合区间和 N=0 的 SPAM 对照。论文对 R 用 0 渐近线，对正确率用 1/4，并检查模型系统误差。本机建议比较固定 1/4 与浮动基线、或仿真预测基线，尤其在只访问对称空间时。理想对称空间完全混合在 |00⟩ 上给出 1/3，实际噪声可把人口带入反对称空间或泄漏态，不能任意固定为 1/3。</p>
+<p>论文另以独立模型估计每门泄漏 L=0.10%，取 Q≈R(1−L)，令 σ=(1−L−P)/(1−L)。正式版给 F≈Q(1−3σ/4)，按其测得 R=99.62(3)% 和 P=99.67(4)% 得 99.35(4)%；去掉留存因子后得 99.73(3)%。若本机暂时无法独立量出或建模泄漏，应先报告原始衰减及留存，避免把留存条件化与泄漏校正合成一个看似精确的单门数值。</p>
+<h3>A/B 寻址稳定后再做完整 2Q Clifford 插入 RB</h3>
+<figure class="diagram"><svg viewBox="0 0 940 161" role="img" aria-labelledby="rb-ref-title"><title id="rb-ref-title">完整双比特 Clifford RB · 参考线路</title><text x="470" y="24" text-anchor="middle" class="">完整双比特 Clifford RB · 参考线路</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="176.667" y="53" width="144" height="66" rx="5" fill="var(--paper)"/>
+<rect x="176.667" y="53" width="144" height="66" rx="5" class="mw"/>
+<text x="248.667" y="91" text-anchor="middle" class="">2Q Clifford Cⱼ</text>
+<rect x="448" y="53" width="132" height="66" rx="5" fill="var(--paper)"/>
+<rect x="448" y="53" width="132" height="66" rx="5" class="cz"/>
+<text x="514" y="91" text-anchor="middle" class="">参考序列逆门</text>
+<rect x="758.333" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="758.333" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="779.333" y="71" text-anchor="middle" class="">M</text>
+<rect x="758.333" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="758.333" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="779.333" y="111" text-anchor="middle" class="">M</text>
+<path d="M120 122v7 H377.333v-7" class="bracket"/>
+<text x="248.667" y="146" text-anchor="middle" class="annotation">× m</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 161" role="img" aria-labelledby="rb-irb-title"><title id="rb-irb-title">完整双比特 Clifford RB · 插入 CZ 线路</title><text x="470" y="24" text-anchor="middle" class="">完整双比特 Clifford RB · 插入 CZ 线路</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A |1⟩</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B |1⟩</text>
+<rect x="143.5" y="53" width="144" height="66" rx="5" fill="var(--paper)"/>
+<rect x="143.5" y="53" width="144" height="66" rx="5" class="mw"/>
+<text x="215.5" y="91" text-anchor="middle" class="">2Q Clifford Cⱼ</text>
+<line x1="414.5" y1="66" x2="414.5" y2="106" class="wire"/>
+<circle cx="414.5" cy="66" r="5" class="dot"/>
+<circle cx="414.5" cy="106" r="5" class="dot"/>
+<rect x="547.5" y="53" width="132" height="66" rx="5" fill="var(--paper)"/>
+<rect x="547.5" y="53" width="132" height="66" rx="5" class="cz"/>
+<text x="613.5" y="91" text-anchor="middle" class="">插入序列逆门</text>
+<rect x="791.5" y="53" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="791.5" y="53" width="42" height="26" rx="5" class="m"/>
+<text x="812.5" y="71" text-anchor="middle" class="">M</text>
+<rect x="791.5" y="93" width="42" height="26" rx="5" fill="var(--paper)"/>
+<rect x="791.5" y="93" width="42" height="26" rx="5" class="m"/>
+<text x="812.5" y="111" text-anchor="middle" class="">M</text>
+<path d="M120 122v7 H510v-7" class="bracket"/>
+<text x="315" y="146" text-anchor="middle" class="annotation">× m</text></svg></figure>
+<figure class="diagram"><svg viewBox="0 0 940 138" role="img" aria-labelledby="local-x-title"><title id="local-x-title">用全局 X 和寻址 Z 得到 A 的局部 X(θ)</title><text x="470" y="24" text-anchor="middle" class="">用全局 X 和寻址 Z 得到 A 的局部 X(θ)</text>
+<line x1="98" y1="66" x2="924" y2="66" class="wire"/>
+<text x="50" y="71" text-anchor="middle" class="">A</text>
+<line x1="98" y1="106" x2="924" y2="106" class="wire"/>
+<text x="50" y="111" text-anchor="middle" class="">B</text>
+<rect x="182.5" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="182.5" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="215.5" y="91" text-anchor="middle" class="">X(θ/2)</text>
+<rect x="387.5" y="93" width="54" height="26" rx="5" fill="var(--paper)"/>
+<rect x="387.5" y="93" width="54" height="26" rx="5" class="z"/>
+<text x="414.5" y="111" text-anchor="middle" class="">Z(π)</text>
+<rect x="580.5" y="53" width="66" height="66" rx="5" fill="var(--paper)"/>
+<rect x="580.5" y="53" width="66" height="66" rx="5" class="mw"/>
+<text x="613.5" y="91" text-anchor="middle" class="">X(θ/2)</text>
+<rect x="785.5" y="93" width="54" height="26" rx="5" fill="var(--paper)"/>
+<rect x="785.5" y="93" width="54" height="26" rx="5" class="z"/>
+<text x="812.5" y="111" text-anchor="middle" class="">Z(π)</text></svg></figure>
+<p>参考线路抽完整 2Q Clifford，插入线路使用同一批随机 Clifford 且每层再插入一个目标 CZ。分别计算各自反演，理想整体为恒等。若初态用 |11⟩，两组都回到 |11⟩。参考 Clifford 内也可能含 CZ，保存编译后的门数。局部 X 用全局半角旋转、对旁路施加 Z(π) 回波实现；配合寻址 Z 和 CZ 分解 Clifford。分别获得 p<sub>ref</sub>、p<sub>int</sub> 后，在标准去极化和弱门依赖近似下，F<sub>CZ</sub>≈1−¾(1−p<sub>int</sub>/p<sub>ref</sub>)。报告模型适用范围及 Magesan 界，物理损失/泄漏单独建模。此线路把非对称输入纳入采样，比只做共同随机旋转更能暴露 A/B 不对称与 SWAP 型误差。<a href="https://arxiv.org/abs/1203.4550">插入 RB 原论文</a></p>
+</section>
+
+<section id="refs">
+<h2>依据与复现</h2>
+<ul>
+<li>A. G. Radnaev 等，<i>Universal Neutral-Atom Quantum Computer with Individual Optical Addressing and Nondestructive Readout</i>，<i>PRX Quantum</i> 6, 030334 (2025)。论文线路为按门序重绘，Fig. 3(d) 和 3(e) 尤其参照正式版图和 VI D–F。<a href="https://doi.org/10.1103/66s8-jj18">正式版</a> · <a href="https://arxiv.org/html/2408.08288v3">开放全文</a></li>
+<li>现有软件口径依据 v0.5.0 的 <a href="../cz_optimizer/mode190.py">MODE 190 调度</a>、<a href="../cz_optimizer/characterization.py">计数及拟合</a> 和 <a href="../cz_optimizer/local_timing.py">局部门编译</a>。40.53% 用实验归档的两组 Bell 原始计数在本地复算，此页仅列出必要汇总数。</li>
+<li>理想验证脚本可在有 NumPy、SciPy 的环境中运行 <code>python docs/verify_cz_circuits.py</code>。脚本验证 Bell 目标、宇称符号、回波解析式与对称 RB 反演。在 GitHub 打开 HTML 源码页后可下载原始文件，并在本地浏览器打开。</li>
+</ul>
+</section>
+</main>
+<script>
+const chi = document.querySelector('#chi');
+const blocks = document.querySelector('#blocks');
+function updateEcho() {
+  const angle = Number(chi.value);
+  const count = Number(blocks.value);
+  const phase = count * angle * Math.PI / 360;
+  const p = (count % 2 ? Math.sin(phase) : Math.cos(phase)) ** 2;
+  document.querySelector('#chi-value').value = angle + '°';
+  document.querySelector('#echo-result').value = 'P₁₁ = ' + (100 * p).toFixed(2) + '%';
+}
+chi.addEventListener('input', updateEcho);
+blocks.addEventListener('change', updateEcho);
+updateEcho();
+</script>
+</body>
+</html>

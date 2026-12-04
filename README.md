@@ -20,6 +20,10 @@ python -m cz_optimizer
 
 模拟模式可从界面切换。实际设备运行需要本实验台的 FPGA 控制、串口采集和数据分析软件，以及对应的工程和变量表。
 
+## 研究学习
+
+[CZ 门研究笔记](docs/cz-circuit-study.html)整理了 Bell 态保真度、论文的双 CZ 回波与贝叶斯优化、以及 MODE 190 的 RB 方案。下载 HTML 后用浏览器打开即可查看线路图和交互示例。
+
 ## 测试与打包
 
 ```powershell
