@@ -3,6 +3,7 @@
 from math import atan2, degrees, hypot
 
 import numpy as np
+from scipy.optimize import minimize
 
 
 def _raw_counts(raw):
@@ -300,3 +301,78 @@ def bell_result(population_point, parity_points, phases_deg):
         "parity_phase_deg": degrees(atan2(sine, -cosine)), "retention": population_point["retained"] / loaded,
         "loaded": loaded, "retained": population_point["retained"],
     }
+
+
+def _readout_matrix(calibration, channel, bright_state):
+    diagnostic = calibration.get(channel, calibration.get(str(channel), {}))
+    false_dark = diagnostic.get("false_dark_rate")
+    false_bright = diagnostic.get("false_bright_rate")
+    if any(not isinstance(rate, (int, float)) or not 0 <= rate <= 1
+           for rate in (false_dark, false_bright)):
+        return None
+    if false_dark + false_bright >= 1 - 1e-8:
+        return None
+    up, down = (false_bright, false_dark) if bright_state == 1 else (false_dark, false_bright)
+    return np.array([[1 - up, down], [up, 1 - down]])
+
+
+def _correct_probabilities(counts, response):
+    measured = np.asarray(counts, dtype=float) / sum(counts)
+    initial = np.clip(np.linalg.lstsq(response, measured, rcond=None)[0], 0, 1)
+    initial /= initial.sum()
+
+    def objective(probabilities):
+        residual = response @ probabilities - measured
+        return float(residual @ residual), 2 * response.T @ residual
+
+    fit = minimize(objective, initial, jac=True, method="SLSQP", bounds=[(0, 1)] * 4,
+                   constraints={"type": "eq", "fun": lambda p: p.sum() - 1,
+                                "jac": lambda p: np.ones(p.size)},
+                   options={"ftol": 1e-13})
+    if not fit.success or not np.isfinite(fit.x).all():
+        return None
+    probabilities = np.clip(fit.x, 0, 1)
+    return probabilities / probabilities.sum()
+
+
+def bell_readout_correction(population_point, parity_points, phases_deg, readout):
+    """Estimate surviving-pair populations using independent per-site 00/11 diagnostics.
+
+    The calibration includes state-preparation errors. Physical retention remains measured.
+    """
+    bright_state = readout.get("bright_state")
+    calibration = readout.get("channels", {})
+    if bright_state not in (0, 1) or not calibration:
+        return None
+
+    responses = {}
+    corrected_points = []
+    for point in (population_point, *parity_points):
+        corrected_pairs = {}
+        for pair_counts in point.get("per_pair", ()):
+            counts = pair_counts["population"]
+            total = sum(counts)
+            if not total:
+                continue
+            pair = tuple(pair_counts["pair"])
+            if pair not in responses:
+                first, second = (_readout_matrix(calibration, site, bright_state) for site in pair)
+                if first is None or second is None:
+                    return None
+                responses[pair] = np.kron(first, second)
+            probabilities = _correct_probabilities(counts, responses[pair])
+            if probabilities is None:
+                return None
+            corrected_pairs[pair] = {**pair_counts, "population": (probabilities * total).tolist(),
+                                     "readouts": total}
+        if sum(item["readouts"] for item in corrected_pairs.values()) != sum(point["population"]):
+            return None
+        pooled = [sum(item["population"][state] for item in corrected_pairs.values()) for state in range(4)]
+        corrected_points.append(({**point, "population": pooled}, corrected_pairs))
+    (population, population_pairs), *parity_rows = corrected_points
+    overall = bell_result(population, [point for point, _ in parity_rows], phases_deg)
+    per_pair = [
+        {**bell_result(point, [pairs[pair] for _, pairs in parity_rows], phases_deg), "pair": list(pair)}
+        for pair, point in population_pairs.items() if all(pair in pairs for _, pairs in parity_rows)
+    ]
+    return {"assessment": "factorized_readout_estimate", "overall": overall, "per_pair": per_pair}

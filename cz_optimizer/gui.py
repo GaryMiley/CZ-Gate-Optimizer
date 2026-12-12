@@ -8,7 +8,8 @@ import sys
 from threading import Event
 from time import monotonic
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QStandardPaths, QThread, QTimer, Qt, QUrl, Signal, Slot
+from PySide6.QtCore import (QIODevice, QObject, QPointF, QRectF, QSaveFile, QStandardPaths,
+                            QThread, QTimer, Qt, QUrl, Signal, Slot)
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QPainter, QPen, QPolygonF
 from PySide6.QtSvgWidgets import QSvgWidget
 from PySide6.QtWidgets import (
@@ -19,9 +20,33 @@ from PySide6.QtWidgets import (
 )
 
 from .archive import create_run_folder, latest_calibration
-from .calibration import CalibrationOptions, SimulatedCalibration, completed_steps, estimate_seconds, resume_steps, run_calibration
-from .calibration_plot import PLOT_PAGES
+from .calibration import (CalibrationOptions, MODE190_STARTS, SimulatedCalibration, completed_steps,
+                          estimate_seconds, scan_seconds, mode190_plan, resume_steps, run_calibration)
+from .calibration_plot import MODE190_EXTRA_PLOT_PAGES, PLOT_PAGES
 from .core import Point, ReferenceSettings, SimulationBackend
+
+DATA_SETTINGS_FILENAME = "cz-optimizer-settings.json"
+
+
+def read_settings_json(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+    writer = QSaveFile(str(path))
+    if not writer.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(f"无法保存 {path}（{writer.errorString()}）")
+    if writer.write(payload) != len(payload):
+        writer.cancelWriting()
+        raise OSError(f"无法写入 {path}（{writer.errorString()}）")
+    if not writer.commit():
+        raise OSError(f"无法保存 {path}（{writer.errorString()}）")
 
 
 STYLE = """
@@ -195,6 +220,7 @@ class ReloadChart(QWidget):
 
 
 class ExperimentWorker(QObject):
+    scan_started = Signal()
     progress = Signal(object)
     ready = Signal(float, float)
     run_path = Signal(object)
@@ -202,12 +228,15 @@ class ExperimentWorker(QObject):
     outcome = Signal(str, object)
     finished = Signal()
 
-    def __init__(self, settings, configuration, output, stop, action, options=None, *, start_step=1, previous=None):
+    def __init__(self, settings, configuration, output, stop, action, options=None, *, start_step=1,
+                 previous=None, rerun_steps=()):
         super().__init__()
         self.settings, self.configuration = settings, configuration
         self.output, self.stop, self.action = output, stop, action
         self.options = options
         self.start_step, self.previous = start_step, previous
+        self.rerun_steps = rerun_steps
+        self.force_full = False
 
     @Slot()
     def execute(self):
@@ -221,8 +250,12 @@ class ExperimentWorker(QObject):
                     backend = SimulatedCalibration() if self.options else SimulationBackend()
                 else:
                     from .hardware import HardwareBackend
+                    workflow_steps = None
+                    if self.options and self.options.arm_mode == 190 and self.action == "calibrate":
+                        workflow_steps = {number for number, saved in mode190_plan(
+                            self.previous, self.start_step, self.rerun_steps) if saved is None}
                     backend = HardwareBackend(self.configuration, calibration=self.options, run_folder=folder,
-                                              diagnostic_only=self.action == "check")
+                                              diagnostic_only=self.action == "check", workflow_steps=workflow_steps)
             except Exception as exc:
                 if folder is not None:
                     try:
@@ -245,7 +278,9 @@ class ExperimentWorker(QObject):
                 else:
                     result = run_calibration(self.options, connect_backend, folder, self.stop, self.progress.emit,
                                              checkpoint=self.checkpoint.emit, start_step=self.start_step,
-                                             previous=self.previous, mode="hardware" if self.configuration else "simulation")
+                                             previous=self.previous, rerun_steps=self.rerun_steps,
+                                             force_full=self.force_full, on_scan=self.scan_started.emit,
+                                             mode="hardware" if self.configuration else "simulation")
             else:
                 result = connect_backend().measure(self.settings.point, self.settings.shots, self.stop)
             self.outcome.emit(self.action, result)
@@ -268,12 +303,13 @@ class ExperimentWorker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, config_path: Path | None = None):
         super().__init__()
-        self.setWindowTitle("CZ 门优化")
+        self.setWindowTitle("CZ 门优化 · 0.6.0")
         self.resize(1190, 765)
         self.setMinimumSize(895, 620)
         self.setStyleSheet(STYLE)
         local = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
         documents = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
+        self.settings_location = local / "last-data-folder.json" if config_path is None else None
         if config_path is None:
             portable = Path(sys.executable).parent / "settings.json"
             config_path = portable if getattr(sys, "frozen", False) and portable.is_file() else local / "settings.json"
@@ -281,14 +317,17 @@ class MainWindow(QMainWindow):
         self.default_output = documents / "CZ 门优化"
         self.fields, self.hardware_fields = {}, {}
         self.loaded = self.read_settings()
-        self.cycle_seconds, self.point_overhead = HISTORICAL_CYCLE, 0.0
+        self.cycle_seconds, self.point_overhead = .325, 9.45
         self.thread = self.worker = self.stop_event = None
         self.close_pending = False
         self.active_settings = self.active_output = None
         self.active_options = self.last_estimated_total = None
         self.active_start_step = 1
+        self.active_rerun_steps = ()
         self.previous_calibration = None
         self.step_clock = None
+        self.plot_pages = PLOT_PAGES
+        self.follow_characterization_plots = False
         self.estimate_sample = None
         self.estimate_timer = QTimer(self)
         self.estimate_timer.setInterval(1000)
@@ -339,6 +378,7 @@ class MainWindow(QMainWindow):
         self.hardware_fields["output"].textChanged.connect(self.refresh_resume)
         self.external_frequency_sweep.toggled.connect(self.update_estimates)
         self.ni_phase_sweep.toggled.connect(self.update_estimates)
+        self.force_full.toggled.connect(self.update_estimates)
         self.mode_changed()
         self.arm_mode_changed()
 
@@ -408,6 +448,7 @@ class MainWindow(QMainWindow):
         columns = QHBoxLayout()
         columns.setSpacing(12)
         left, controls = panel("本次运行")
+        controls.setSpacing(5)
         left.setMinimumWidth(332)
         left.setMaximumWidth(390)
         self.active_point = label("等待开始", wrap=True)
@@ -419,11 +460,11 @@ class MainWindow(QMainWindow):
         controls.addWidget(self.arm_summary)
         stages = QGridLayout()
         stages.setHorizontalSpacing(12)
-        stages.setVerticalSpacing(5)
+        stages.setVerticalSpacing(3)
         stages.setColumnStretch(0, 1)
         self.stage_states, self.stage_times = [], []
         for index, (name, _) in enumerate(PLOT_PAGES, 1):
-            row = index-1 if index < 5 else 5
+            row = index-1 if index < 5 else 8
             caption = label(f"{index}  {name}")
             if index == 1:
                 self.stage_captions = []
@@ -437,8 +478,8 @@ class MainWindow(QMainWindow):
             self.stage_times.append(elapsed)
         self.workflow_rows = {}
         for row, number, title in (
-            (4, 4, "内态读出校准"), (6, 10, "全局 Bell"), (7, 11, "条件 Ramsey"),
-            (8, 12, "单次 CZ 真值表"), (9, 13, "归档"),
+            (4, 4, "内态读出校准"), (5, 9, "双 CZ 回波"), (6, 10, "贝叶斯优化"),
+            (7, 11, "回波相位诊断"), (9, 13, "全局 Bell"), (10, 14, "五层 RB"), (11, 15, "归档"),
         ):
             widgets = label(f"{number}  {title}"), label("待运行", "stepState"), label("—", "stepTime")
             widgets[2].setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -457,6 +498,15 @@ class MainWindow(QMainWindow):
         self.start_step_picker.currentIndexChanged.connect(self.start_step_changed)
         self.resume_hint = label("", "muted", True)
         controls.addWidget(row_container(label("校准起点"), self.start_step_picker))
+        self.rerun_steps_edit = QLineEdit()
+        self.rerun_steps_edit.setAccessibleName("仅重做步骤")
+        self.rerun_steps_edit.setPlaceholderText("例如 5,6,10")
+        self.rerun_steps_edit.setToolTip("填写后按流程顺序重测指定步骤，其余沿用最近一次归档")
+        self.rerun_steps_row = row_container(label("仅重做步骤"), self.rerun_steps_edit)
+        controls.addWidget(self.rerun_steps_row)
+        self.rerun_steps_edit.textChanged.connect(lambda: self.start_step_changed())
+        self.force_full = QCheckBox("强制全范围搜索（仅下次第 5 步）")
+        controls.addWidget(self.force_full)
         controls.addWidget(self.resume_hint)
         self.start_button = QPushButton("开始实验")
         self.start_button.setObjectName("start")
@@ -499,8 +549,8 @@ class MainWindow(QMainWindow):
         self.plot_next.setAccessibleName("下一幅测量图")
         self.plot_prev.setToolTip("上一幅测量图")
         self.plot_next.setToolTip("下一幅测量图")
-        self.plot_prev.clicked.connect(lambda: self.show_plot_page(self.plot_index - 1))
-        self.plot_next.clicked.connect(lambda: self.show_plot_page(self.plot_index + 1))
+        self.plot_prev.clicked.connect(lambda: self.navigate_plot(-1))
+        self.plot_next.clicked.connect(lambda: self.navigate_plot(1))
         self.plot_nav = row_container(self.plot_prev, self.plot_next)
         chart_header = QHBoxLayout()
         chart_header.addWidget(self.plot_caption)
@@ -527,7 +577,11 @@ class MainWindow(QMainWindow):
         for item in (self.result_title, self.result_params, self.result_details):
             result_body.addWidget(item)
         self.result_details.hide()
-        right.addWidget(result_box)
+        result_scroll = QScrollArea()
+        result_scroll.setWidgetResizable(True)
+        result_scroll.setWidget(result_box)
+        result_scroll.setFixedHeight(180)
+        right.addWidget(result_scroll)
         columns.addLayout(right, 1)
         layout.addLayout(columns, 1)
         return page
@@ -539,7 +593,7 @@ class MainWindow(QMainWindow):
             form.addRow(caption, self.stepper(caption, widget))
 
     def add_calibration_settings(self, layout, saved):
-        defaults = CalibrationOptions()
+        defaults = CalibrationOptions(arm_mode=self.arm_mode_picker.currentData())
 
         def editor(key, title, suffix, limits, *, scale=1, digits=0, step=1):
             box = QDoubleSpinBox() if digits else QSpinBox()
@@ -549,7 +603,7 @@ class MainWindow(QMainWindow):
             box.setSingleStep(step)
             box.setSuffix(suffix)
             box.setKeyboardTracking(False)
-            default = getattr(defaults, key)
+            default = getattr(defaults, key, 80)
             value = saved.get(key, default)
             if type(value) not in (float, int) or not isfinite(value):
                 value = default
@@ -579,6 +633,7 @@ class MainWindow(QMainWindow):
                     grid.addWidget(cell, row, column, 1, width if len(cells) == 1 else 1)
             body.addLayout(grid)
             layout.addWidget(section)
+            return section
 
         shots = (3, 1000)
         frequency = dict(scale=100, digits=2, step=.01)
@@ -588,21 +643,35 @@ class MainWindow(QMainWindow):
         self.hardware_field(timing_form, "excitation_sequence", "激发时序 .fseq", picker="sequence")
         self.hardware_fields["excitation_sequence"].setPlaceholderText("内置 MODE 190 五空窗时序")
         body.addLayout(timing_form)
-        body.addWidget(editor("resonance_pulse_ns", "共振扫描 420 脉宽", " ns", (0, 5000), step=5))
-        self.calibration_fields["resonance_pulse_ns"][0].setSpecialValueText("跟随共享变量表")
         layout.addWidget(excitation_box)
-
-        group("5 · 1013 共振", [
+        pulse = editor("resonance_pulse_ns", "420 激发脉宽", " ns", (0, 5000), step=5)
+        self.calibration_fields["resonance_pulse_ns"][0].setSpecialValueText("跟随共享变量表")
+        self.scan_time = label("", "muted", True)
+        self.auto_scan = group("5 · 自动寻找 1013 右谷", [
+            (editor("full_step", "粗扫步长", " MHz", (.01, 1), **frequency),
+             editor("full_shots", "粗扫每点轮数", " 轮", shots), pulse),
+            (editor("fine_step", "精扫步长", " MHz", (.01, .5), **frequency),
+             editor("fine_shots", "精扫每点轮数", " 轮", shots),
+             editor("fine_half", "精扫半宽", " MHz", (.1, 10), **frequency)),
+            (self.scan_time,),
+        ])
+        self.legacy_scan = group("1 · MODE 999 共振", [
             (editor("resonance_start", "起始频率", " MHz", (100, 120), **frequency),
-             editor("resonance_stop", "终止频率", " MHz", (100, 120), **frequency)),
-            (editor("resonance_step", "频率步长", " MHz", (.01, 10), **frequency),
-             editor("resonance_shots", "MODE 190 每点轮数", " 轮", shots)),
+             editor("resonance_stop", "终止频率", " MHz", (100, 120), **frequency),
+             editor("resonance_step", "频率步长", " MHz", (.01, 10), **frequency)),
+            (editor("resonance_coarse_shots", "粗扫轮数", " 轮", shots),
+             editor("resonance_fine_shots", "细扫轮数", " 轮", shots),
+             editor("pulse999", "420 脉宽，0 跟随表", " ns", (0, 5000), step=5))
         ])
         group("6 · 集体 Rabi", [
             (editor("rabi_points", "脉宽点数", " 点", (10, 200)),
              editor("rabi_step", "脉宽步长", " ns", (5, 1000), step=5),
              editor("rabi_shots", "每点轮数", " 轮", shots)),
         ])
+        self.psk_repeat_field = editor("psk_repeats", "每轮连续 PSK 次数", " 次", (1, 9))
+        self.calibration_fields["psk_repeats"][0].setToolTip(
+            "MODE 190 下，本轮固定频率和相位，只在全部 PSK 完成后读出。第 7 步筛选采用回捕率下限的 N 次方。"
+        )
         group("7 · 频率与相位", [
             (editor("phase_frequency_start", "频率起点（相对 f₁）", " MHz", (-3, 3), **frequency),
              editor("phase_frequency_step", "频率步长", " MHz", (-3, 3), **frequency),
@@ -610,7 +679,8 @@ class MainWindow(QMainWindow):
             (editor("phase_start", "PSK 相位起点", "°", (0, 180)),
              editor("phase_step", "PSK 相位步长", "°", (-180, 180)),
              editor("phase_points", "PSK 相位点数", " 点", (2, 181))),
-            (editor("phase_scan_shots", "每个频率与相位的采集组数", " 组", (1, 100000)),),
+            (editor("phase_scan_shots", "每个频率与相位的采集组数", " 组", (1, 100000)),
+             self.psk_repeat_field),
         ])
         group("8 · 脉宽复核", [
             (editor("width_shots", "脉宽精扫每点轮数", " 轮", shots),
@@ -621,27 +691,40 @@ class MainWindow(QMainWindow):
             (editor("readout_shots", "每种已知态装载次数", " 轮", shots),
              editor("readout_pi_ns", "已标定全局 X(π) 时长", " ns", (5, 1000000), step=5)),
         ])
-        group("9 · Z 补偿", [
+        self.echo_settings = group("9 · 双 CZ 回波　1、2、3、4、5 块", [
+            (editor("echo_shots", "回波与搜索每条线路", " 轮", shots),),
+        ])
+        self.bo_settings = group("10 · 贝叶斯优化　搜索 1、3、5 块，复测 1–5 块", [
+            (editor("bo_freq", "频率半宽", " MHz", (.01, .3), **frequency),
+             editor("bo_phase", "相位半宽", "°", (5, 30), step=5),
+             editor("bo_width", "单段脉宽半宽", " ns", (5, 30), step=5)),
+            (editor("bo_initial", "初始点数（含 A）", " 点", (2, 32)),
+             editor("bo_steps", "模型建议点数", " 点", (1, 64)),
+             editor("verify_shots", "交错复测每条线路", " 轮", shots)),
+            (editor("bo_extensions", "最多扩边次数", " 次", (0, 4)),
+             editor("bo_extra", "每次扩边新增", " 点", (1, 20))),
+        ])
+        self.echo_phase_settings = group("11 · 回波相位诊断", [
+            (editor("echo_phase_blocks", "回波块数", " 块", (1, 10)),
+             editor("echo_phase_shots", "每条分析线路装载次数", " 轮", shots)),
+        ])
+        group("12 · 全局 Z 补偿（必做）", [
             (editor("z_coarse_shots", "粗扫每点轮数", " 轮", shots),
              editor("z_fine_shots", "细扫每点轮数", " 轮", shots),
              editor("z_control_shots", "无 CZ 对照轮数", " 轮", shots)),
         ])
-        group("10 · 全局 Bell", [
-            (editor("bell_population_shots", "人口采集轮数", " 轮", shots),
+        self.bell_settings = group("13 · 全局 Bell", [
+            (editor("bell_population_shots", "布居采集轮数", " 轮", shots),
              editor("bell_z_quarter_ns", "分析 Z(π/2) 时长", " ns", (5, 1000000), step=5)),
             (editor("bell_phase_start", "分析相位起点", "°", (0, 360)),
              editor("bell_phase_step", "相位步长", "°", (1, 90)),
              editor("bell_phase_points", "相位点数", " 点", (5, 181))),
             (editor("bell_phase_shots", "各相位采集轮数", " 轮", shots),),
         ])
-        group("11 · 条件 Ramsey", [
-            (editor("local_phase_start", "分析相位起点", "°", (0, 360)),
-             editor("local_phase_step", "相位步长", "°", (1, 90)),
-             editor("local_phase_points", "相位点数", " 点", (5, 181)),
-             editor("local_shots", "各相位采集轮数", " 轮", shots)),
-        ])
-        group("12 · 单次 CZ 互补真值表", [
-            (editor("truth_shots", "各输入采集轮数", " 轮", shots),),
+        self.rb_settings = group("14 · 全局 RB　随机 1–5 层，含零门基线", [
+            (editor("rb_seeds", "每层线路数", " 条", (1, 99)),
+             editor("rb_shots", "每条线路装载次数", " 轮", shots),
+             editor("rb_seed", "随机种子起点", "", (0, 1000000000))),
         ])
         group("共享校准参数", [
             (editor("detuning_coefficient", "失谐经验系数", "", (.000001, 10), digits=6, step=.000001),),
@@ -718,8 +801,14 @@ class MainWindow(QMainWindow):
         self.arm_mode_picker.addItem("MODE 999 · 三次外态", 999)
         self.arm_mode_picker.setCurrentIndex(1 if arm_mode == 999 else 0)
         basic_form.addRow("ARM 模式", self.arm_mode_picker)
-        if arm_mode == 190 and "arm_mode" not in saved:
-            saved.update(resonance_start=10750, resonance_stop=11250, resonance_step=10)
+        if arm_mode == 999:
+            saved.setdefault("pulse999", saved.get("resonance_pulse_ns", 80))
+        if "bo_initial" not in saved and arm_mode == 190:
+            for k in ("resonance_step", "resonance_start", "resonance_stop"):
+                saved.pop(k, None)
+            if (saved.get("phase_frequency_start", 5), saved.get("phase_frequency_step", 5),
+                    saved.get("phase_frequency_points", 6)) == (5, 5, 6):
+                saved.update(phase_frequency_start=15, phase_frequency_points=3)
         self.external_frequency_sweep = QCheckBox("1013 外触发扫频（已核对首点和回绕）")
         self.external_frequency_sweep.setChecked(saved.get("external_frequency_sweep", False) is True)
         basic_form.addRow(self.external_frequency_sweep)
@@ -727,14 +816,20 @@ class MainWindow(QMainWindow):
         self.ni_phase_sweep.setChecked(saved.get("ni_phase_sweep", True) is True)
         basic_form.addRow(self.ni_phase_sweep)
         self.add_calibration_settings(common, saved)
-        if arm_mode == 999:
-            for name, title in (("resonance_coarse_shots", "999 共振粗扫每点轮数"),
-                                ("resonance_fine_shots", "999 共振细扫每点轮数")):
-                box = QSpinBox()
-                box.setRange(3, 1000)
-                box.setValue(saved.get(name, getattr(CalibrationOptions(), name)))
-                self.calibration_fields[name] = box, 1
-                basic_form.addRow(title, box)
+        self.auto_basic = QWidget()
+        form = QFormLayout(self.auto_basic)
+        cutoff = QDoubleSpinBox()
+        cutoff.setRange(.1, 99.9)
+        cutoff.setSuffix("%")
+        cutoff.setValue(saved.get("valley_threshold", .30)*100)
+        hours = QSpinBox()
+        hours.setRange(1, 720)
+        hours.setValue(saved.get("history_hours", 24))
+        hours.setSuffix(" 小时")
+        self.calibration_fields.update(valley_threshold=(cutoff, .01), history_hours=(hours, 1))
+        form.addRow("共振谷 P00 判定阈值", cutoff)
+        form.addRow("共振中心有效期", hours)
+        basic.addWidget(self.auto_basic)
 
         reference_box, reference_body = panel("参考点参数")
         reference_form = QFormLayout()
@@ -768,8 +863,6 @@ class MainWindow(QMainWindow):
         self.hardware_field(form, "frequency_device", "1013 设备名称", default="1013")
         self.hardware_field(form, "phase_device", "420 设备名称", default="420")
         self.hardware_field(form, "ni_device", "NI 计数设备（只有一台时可留空）")
-        self.hardware_field(form, "addressing_profile", "第 11、12 步寻址配置", picker="lab_devices",
-                            hint="选用现场已核对的 A/B 寻址 JSON。留空时保存两步线路清单供后续验证。")
         channel = QSpinBox()
         channel.setRange(0, 2)
         channel.setPrefix("CH")
@@ -861,12 +954,18 @@ class MainWindow(QMainWindow):
         return page
 
     def read_settings(self):
-        try:
-            data = json.loads(self.config_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        data = read_settings_json(self.config_path)
+        hardware = data.get("hardware", {})
+        if not isinstance(hardware, dict):
             return {}
-        if not isinstance(data, dict) or not isinstance(data.get("hardware", {}), dict):
-            return {}
+        remembered = read_settings_json(self.settings_location).get("output") if self.settings_location else None
+        for folder in (remembered, hardware.get("output")):
+            if not isinstance(folder, str) or not folder.strip():
+                continue
+            snapshot = read_settings_json(Path(folder).expanduser() / DATA_SETTINGS_FILENAME)
+            if isinstance(snapshot.get("hardware"), dict) and isinstance(snapshot.get("calibration"), dict):
+                data = snapshot
+                break
         if not isinstance(data.get("reference"), dict):
             old = data.get("search", {})
             data["reference"] = {key: old[key] for key in REFERENCE_RANGES if key in old} if isinstance(old, dict) else {}
@@ -893,7 +992,7 @@ class MainWindow(QMainWindow):
             for name, widget in self.hardware_fields.items()
         }
         if resolve_paths:
-            for key in ("lab_devices", "excitation_sequence", "addressing_profile"):
+            for key in ("lab_devices", "excitation_sequence"):
                 if values[key]:
                     values[key] = str(self.config_path.parent / values[key])
         return values
@@ -909,14 +1008,25 @@ class MainWindow(QMainWindow):
                      "reference_phase": settings.point.phase_deg, "reference_shots": settings.shots}
         data = {"mode": self.mode.currentData(), "reference": reference, "hardware": self.hardware_values(),
                 "calibration": asdict(self.calibration_options())}
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        path = self.config_path.with_suffix(".tmp")
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        path.replace(self.config_path)
+        data["calibration"]["pulse999"] = self.calibration_fields["pulse999"][0].value()
+        if data["calibration"]["arm_mode"] == 190:
+            for k in ("resonance_start", "resonance_stop", "resonance_step", "resonance_coarse_shots", "resonance_fine_shots"):
+                data["calibration"].pop(k, None)
+        output = self.output_path()
+        snapshot = {**data, "hardware": self.hardware_values(resolve_paths=True)}
+        snapshot["hardware"]["output"] = str(output)
+        # Bundled defaults should continue to resolve beside the new portable executable.
+        device_config = data["hardware"]["lab_devices"]
+        if device_config == "lab-devices.json" and (self.config_path.parent / device_config).is_file():
+            snapshot["hardware"]["lab_devices"] = device_config
+        save_settings_json(output / DATA_SETTINGS_FILENAME, snapshot)
+        save_settings_json(self.config_path, data)
+        if self.settings_location:
+            save_settings_json(self.settings_location, {"output": str(output)})
 
     def calibration_options(self):
         hundredths = {"phase_frequency_start", "phase_frequency_step",
-                      "resonance_start", "resonance_stop", "resonance_step"}
+                      "resonance_start", "resonance_stop", "resonance_step", "full_step", "fine_step", "fine_half", "bo_freq"}
         values = {}
         for key, (box, scale) in self.calibration_fields.items():
             value = box.value() * scale
@@ -925,12 +1035,30 @@ class MainWindow(QMainWindow):
         values["external_frequency_sweep"] = self.external_frequency_sweep.isChecked()
         values["ni_phase_sweep"] = self.ni_phase_sweep.isChecked()
         values["arm_mode"] = self.arm_mode_picker.currentData()
+        pulse999 = values.pop("pulse999")
+        if values["arm_mode"] == 999:
+            values["resonance_pulse_ns"] = pulse999
+        else:
+            for key in ("resonance_start", "resonance_stop", "resonance_step", "resonance_coarse_shots", "resonance_fine_shots"):
+                values.pop(key)
         if cutoff_text:
             try:
                 values["manual_thresholds"] = tuple(int(v) for v in re.split(r"[\s,，]+", cutoff_text))
             except ValueError as error:
                 raise ValueError("固定计数阈值请按 00–23 输入 24 个整数，用逗号分隔") from error
         return CalibrationOptions(**values)
+
+    @staticmethod
+    def _number_list(value):
+        return tuple(int(part) for part in re.split(r"[\s,，]+", value.strip()) if part)
+
+    def requested_rerun_steps(self):
+        if self.arm_mode_picker.currentData() != 190:
+            return ()
+        try:
+            return self._number_list(self.rerun_steps_edit.text())
+        except ValueError as error:
+            raise ValueError("仅重做步骤用逗号分隔，例如 5,6,10") from error
 
     def launch_fpga(self):
         import subprocess
@@ -951,7 +1079,7 @@ class MainWindow(QMainWindow):
         except (ValueError, OSError) as exc:
             self.settings_message.setText(str(exc))
         else:
-            self.settings_message.setText("设置已保存")
+            self.settings_message.setText("设置已保存到实验数据目录")
 
     def mode_changed(self):
         simulation = self.mode.currentData() == "simulation"
@@ -976,9 +1104,16 @@ class MainWindow(QMainWindow):
         self.start_step_picker.clear()
         offset = 4 if self.arm_mode_picker.currentData() == 190 else 0
         self.start_step_picker.addItem(f"第 {1+offset} 步 · 从头开始", 1)
-        for index in range(2, min(count + 1, len(PLOT_PAGES)) + 1):
+        for index in range(2, min(count + 1, 4 if offset else len(PLOT_PAGES)) + 1):
             self.start_step_picker.addItem(f"第 {index+offset} 步 · {PLOT_PAGES[index-1][0]}", index)
-        self.start_step_picker.setCurrentIndex(min(selected, self.start_step_picker.count())-1)
+        if offset and previous:
+            for index, title in enumerate(("双 CZ 回波（先校准读出）", "贝叶斯优化", "回波相位诊断", "Z 补偿", "全局 Bell", "五层 RB"), 5):
+                try:
+                    mode190_plan(previous, index)
+                except ValueError:
+                    continue
+                self.start_step_picker.addItem(f"第 {MODE190_STARTS[index-1]} 步 · {title}", index)
+        self.start_step_picker.setCurrentIndex(max(0, self.start_step_picker.findData(selected)))
         self.start_step_picker.blockSignals(False)
         self.update_stage_progress(previous, historical=True)
         self.start_step_changed(update_estimate=update_estimate)
@@ -987,11 +1122,16 @@ class MainWindow(QMainWindow):
         step = self.start_step_picker.currentData() or 1
         previous = self.previous_calibration
         offset = 4 if self.arm_mode_picker.currentData() == 190 else 0
-        self.start_button.setText("开始实验" if step == 1 else f"从第 {step+offset} 步开始")
+        custom = offset and self.rerun_steps_edit.text().strip()
+        if custom:
+            self.start_button.setText("按指定步骤重做")
+        else:
+            self.start_button.setText("开始实验" if step == 1 else f"从第 {step+offset} 步开始")
         if previous:
             folder = Path(previous["output"]).name
             used = f"沿用第 {1+offset} 步" if step == 2 else f"沿用第 {1+offset}–{step-1+offset} 步"
-            self.resume_hint.setText(f"{used} · {folder}" if step > 1 else f"最近一次校准 · {folder}")
+            self.resume_hint.setText(f"沿用来源 · {folder}" if custom else
+                                     f"{used} · {folder}" if step > 1 else f"最近一次校准 · {folder}")
             self.resume_hint.setToolTip(previous["output"])
         else:
             self.resume_hint.clear()
@@ -1003,6 +1143,12 @@ class MainWindow(QMainWindow):
         result = result or {}
         steps = completed_steps(result)
         active = result.get("active_step")
+        workflow_number = result.get("active_workflow_step")
+        entries = result.get("workflow", [])
+        workflow = {entry["number"]: entry for entry in entries}
+        if entries and result.get("schema") != 6:
+            workflow = {k: v for k, v in workflow.items() if k <= 8}
+            workflow_number = None
         status = result.get("status")
         if "active_step" not in result and status in {"fault", "no_result", "manual_stop", "running"}:
             active = len(steps) + 1
@@ -1011,7 +1157,9 @@ class MainWindow(QMainWindow):
         self.step_clock = None
         for index, (state_label, time_label) in enumerate(zip(self.stage_states, self.stage_times), 1):
             elapsed = None
-            if index <= len(steps):
+            if index == 5 and workflow.get(9, {}).get("status") == "skipped":
+                state, message = "", "已跳过"
+            elif index <= len(steps):
                 stage = steps[index-1]
                 state, message = "completed", "✓ 沿用" if stage.get("source_run") else "✓ 完成"
                 elapsed = stage.get("elapsed")
@@ -1027,19 +1175,21 @@ class MainWindow(QMainWindow):
             state_label.style().unpolish(state_label)
             state_label.style().polish(state_label)
             time_label.setText(duration_text(elapsed) if type(elapsed) in (float, int) and isfinite(elapsed) else "—")
-        workflow = {entry["number"]: entry for entry in result.get("workflow", [])}
+        labels = {"completed": "✓ 完成", "reused": "✓ 沿用", "running": "运行中", "stopped": "已停止",
+                  "pending_addressing": "待寻址", "deferred": "暂缓", "skipped": "已跳过",
+                  "controls_failed": "对照未通过"}
         for number, (_, state_label, time_label) in self.workflow_rows.items():
             entry = workflow.get(number, {})
             flag = entry.get("status")
-            if number == result.get("active_workflow_step") and flag is None:
+            if number == workflow_number and flag is None:
                 flag = "running" if status == "running" else "stopped"
-            labels = {"completed": "✓ 完成", "running": "运行中", "stopped": "已停止",
-                      "pending_addressing": "待寻址"}
             state_label.setText(labels.get(flag, "待运行"))
-            state_label.setProperty("state", flag or "")
+            state_label.setProperty("state", ("fault" if flag == "controls_failed" else flag) or "")
             state_label.style().unpolish(state_label)
             state_label.style().polish(state_label)
             elapsed = entry.get("elapsed")
+            if flag == "running":
+                self.step_clock = (time_label, monotonic() - (result.get("step_elapsed") or 0))
             time_label.setText(duration_text(elapsed) if type(elapsed) in (float, int) else "—")
 
     def show_status(self, text, state=""):
@@ -1051,6 +1201,15 @@ class MainWindow(QMainWindow):
 
     def arm_mode_changed(self):
         selected = self.arm_mode_picker.currentData() == 190
+        extra = MODE190_EXTRA_PLOT_PAGES
+        self.plot_pages = (PLOT_PAGES[:4] + (extra[2], extra[4], extra[3], PLOT_PAGES[4],
+                                            extra[0], extra[1], extra[5], extra[6]) if selected else PLOT_PAGES)
+        self.show_plot_page(min(self.plot_index, len(self.plot_pages) - 1))
+        for widget in (self.psk_repeat_field, self.auto_scan, self.auto_basic, self.force_full,
+                       self.echo_settings, self.bo_settings, self.echo_phase_settings, self.rerun_steps_row,
+                       self.bell_settings, self.rb_settings):
+            widget.setVisible(selected)
+        self.legacy_scan.setVisible(not selected)
         self.arm_summary.setText("ARM 190 · 5 ms、5 ms、五次 1 ms、5 ms" if selected
                                  else "ARM 999 · 三次 5 ms 外态读出")
         self.count_check_button.setVisible(selected)
@@ -1058,7 +1217,7 @@ class MainWindow(QMainWindow):
             for widget in widgets:
                 widget.setVisible(selected)
         for index, (caption, (name, _)) in enumerate(zip(self.stage_captions, PLOT_PAGES), 1):
-            caption.setText(f"{index + (4 if selected else 0)}  {name}")
+            caption.setText(f"{(12 if index == 5 else index+4) if selected else index}  {name}")
         self.refresh_resume()
 
     def update_estimates(self):
@@ -1067,22 +1226,38 @@ class MainWindow(QMainWindow):
         if self.thread is None:
             try:
                 options = self.calibration_options()
-                self.range_summary.setText(
-                    f"共振扫频  {options.resonance_start/100:g}–{options.resonance_stop/100:g} MHz\n"
-                    f"PSK  {options.phases[0]}–{options.phases[-1]}°，步长 {options.phase_step}°"
-                )
                 options.validate()
+                local = False
+                title = f"共振扫频  {options.resonance_start/100:g}–{options.resonance_stop/100:g} MHz"
+                if options.arm_mode == 190:
+                    from .resonance import cache_key, cache_file, history
+                    from .hardware import HardwareConfig
+                    mode = self.mode.currentData()
+                    config = HardwareConfig(**self.hardware_values(resolve_paths=True)) if mode == "hardware" else None
+                    key = cache_key(options, mode, config)
+                    cached = history(cache_file(self.output_path(), key), key, options.history_hours)
+                    local = cached is not None and not self.force_full.isChecked()
+                    title = f"共振局部扫 · {cached/100:.2f} MHz 附近" if local else "共振全搜 100–120 MHz → 局部扫"
+                    times = [duration_text(scan_seconds(options, self.cycle_seconds, self.point_overhead, only))
+                             for only in (False, True)]
+                    self.scan_time.setText(f"全搜加精扫约 {times[0]}　·　直接精扫约 {times[1]}")
+                self.range_summary.setText(title+f"\nPSK  {options.phases[0]}–{options.phases[-1]}°，步长 {options.phase_step}°")
+                rerun_steps = self.requested_rerun_steps()
+                if rerun_steps:
+                    mode190_plan(self.previous_calibration, rerun_steps=rerun_steps)
                 seconds = estimate_seconds(options, self.cycle_seconds, self.point_overhead,
-                                           self.start_step_picker.currentData() or 1)
-            except ValueError:
+                                           self.start_step_picker.currentData() or 1, rerun_steps, local)
+            except (ValueError, OSError):
                 seconds = None
             self.remaining.setText("—")
             self.total.setText(duration_text(seconds))
-            self.time_basis.setText("按历史时序估算，实际实验首测后更新。")
+            self.time_basis.setText("预计时间不含扩边与异常复测。")
 
     def set_busy(self, busy):
         self.start_button.setEnabled(not busy)
         self.start_step_picker.setEnabled(not busy)
+        self.force_full.setEnabled(not busy)
+        self.rerun_steps_edit.setEnabled(not busy)
         self.stop_button.setEnabled(busy)
         self.count_check_button.setEnabled(not busy)
         self.settings_page.setEnabled(not busy)
@@ -1100,9 +1275,15 @@ class MainWindow(QMainWindow):
             else:
                 options.validate(require_thresholds=hardware and action == "calibrate")
             output = self.output_path()
-            start_step = self.start_step_picker.currentData() if action == "calibrate" else 1
-            previous = latest_calibration(output, self.mode.currentData(), options.arm_mode) if start_step > 1 else None
-            prefix = resume_steps(previous, start_step, self.mode.currentData())
+            rerun_steps = self.requested_rerun_steps() if action == "calibrate" else ()
+            start_step = (self.start_step_picker.currentData() or 1) if action == "calibrate" and not rerun_steps else 1
+            previous = (latest_calibration(output, self.mode.currentData(), options.arm_mode)
+                        if start_step > 1 or rerun_steps else None)
+            if options and options.arm_mode == 190 and action == "calibrate":
+                plan = mode190_plan(previous, start_step, rerun_steps)
+                prefix = [saved for number, saved in plan if number in (5, 6, 7, 8, 12) and saved is not None]
+            else:
+                prefix = resume_steps(previous, start_step, self.mode.currentData())
             self.save_settings(settings)
             configuration = None
             if hardware:
@@ -1115,6 +1296,7 @@ class MainWindow(QMainWindow):
         self.active_settings = settings
         self.active_options = options
         self.active_start_step = start_step
+        self.active_rerun_steps = rerun_steps
         self.active_output = None
         self.last_estimated_total = None
         self.estimate_sample = None
@@ -1123,9 +1305,16 @@ class MainWindow(QMainWindow):
         self.chart.clear()
         self.plot_file = None
         self.plot_nav.setVisible(action == "calibrate")
+        self.follow_characterization_plots = action == "calibrate" and options.arm_mode == 190
         if action == "calibrate":
-            self.update_stage_progress({"steps": [{**item, "source_run": previous["output"]} for item in prefix]})
-            self.show_plot_page(start_step - 1)
+            self.update_stage_progress({"steps": [] if rerun_steps else
+                                        [{**item, "source_run": previous["output"]} for item in prefix]})
+            first = next(number for number, saved in plan if saved is None) if options.arm_mode == 190 else start_step
+            if options.arm_mode == 190:
+                first = {4: 3, 14: 10}.get(first, first-5)
+            else:
+                first -= 1
+            self.show_plot_page(first)
         else:
             self.plot_caption.setText("回捕率")
             self.chart_views.setCurrentWidget(self.chart)
@@ -1142,7 +1331,9 @@ class MainWindow(QMainWindow):
         self.stop_event = Event()
         self.thread = QThread(self)
         self.worker = ExperimentWorker(settings, configuration, output, self.stop_event, action, options,
-                                       start_step=start_step, previous=previous)
+                                       start_step=start_step, previous=previous, rerun_steps=rerun_steps)
+        self.worker.force_full = self.force_full.isChecked()
+        self.worker.scan_started.connect(self.consume_scan)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.execute)
         self.worker.ready.connect(self.backend_ready)
@@ -1151,11 +1342,15 @@ class MainWindow(QMainWindow):
         self.worker.progress.connect(self.on_progress)
         self.worker.outcome.connect(self.on_outcome)
         self.worker.finished.connect(self.thread.quit)
-        self.worker.finished.connect(self.worker.deleteLater)
+        self.thread.finished.connect(self.worker.deleteLater)
         self.thread.finished.connect(self.on_thread_finished)
         self.thread.finished.connect(self.thread.deleteLater)
         self.estimate_timer.start()
         self.thread.start()
+
+    @Slot()
+    def consume_scan(self):
+        self.force_full.setChecked(False)
 
     def request_stop(self):
         if self.stop_event is not None:
@@ -1171,7 +1366,8 @@ class MainWindow(QMainWindow):
         self.point_overhead = overhead
         self.update_estimates()
         if self.active_options is not None:
-            self.last_estimated_total = estimate_seconds(self.active_options, cycle, overhead, self.active_start_step)
+            self.last_estimated_total = estimate_seconds(self.active_options, cycle, overhead, self.active_start_step,
+                                                         self.active_rerun_steps)
             self.total.setText(duration_text(self.last_estimated_total))
             self.time_basis.setText("预计时间包含采集和每块封存开销。")
             return
@@ -1263,14 +1459,18 @@ class MainWindow(QMainWindow):
             self.show_measurement("参考点测量", result)
             self.set_output(result.source)
             return
+    def navigate_plot(self, move):
+        self.follow_characterization_plots = False
+        self.show_plot_page(self.plot_index + move)
+
     def show_plot_page(self, index, *, reload=False):
-        if not 0 <= index < len(PLOT_PAGES):
+        if not 0 <= index < len(self.plot_pages):
             return
         self.plot_index = index
-        title, filename = PLOT_PAGES[index]
-        self.plot_caption.setText(f"{index + 1} / {len(PLOT_PAGES)}  ·  {title}")
+        title, filename = self.plot_pages[index]
+        self.plot_caption.setText(f"{index + 1} / {len(self.plot_pages)}  ·  {title}")
         self.plot_prev.setEnabled(index > 0)
-        self.plot_next.setEnabled(index + 1 < len(PLOT_PAGES))
+        self.plot_next.setEnabled(index + 1 < len(self.plot_pages))
         path = self.active_output / filename if self.active_output else None
         if path is not None and path.is_file():
             if reload or path != self.plot_file:
@@ -1286,26 +1486,45 @@ class MainWindow(QMainWindow):
     @Slot(object)
     def show_calibration(self, result):
         self.update_stage_progress(result)
-        self.show_plot_page(self.plot_index, reload=True)
+        echo = result.get("echo", {})
+        echo_phase = result.get("echo_phase")
+        plot_index = self.plot_index
+        if self.follow_characterization_plots:
+            number = result.get("active_workflow_step")
+            if number in MODE190_STARTS:
+                plot_index = 10 if number == 14 else number-5
+            elif result.get("rb"):
+                plot_index = 11
+            elif result.get("bell"):
+                plot_index = 8
+            elif echo_phase:
+                plot_index = 6
+            elif echo.get("rows"):
+                plot_index = 4
+        self.show_plot_page(plot_index, reload=True)
         steps = {item["name"]: item for item in result["steps"]}
         if not steps:
             return
         details = []
         if "f0_mhz" in result:
-            details.append(f"共振 f₀ {result['f0_mhz']:.3f} MHz")
+            details.append(f"共振 f₀ {result['f0_mhz']:.2f} MHz")
         if "Rabi" in steps:
             rabi = steps["Rabi"]
             details.append(f"集体 Rabi 周期 {rabi['T2_ns']:.1f} ns · 首次回升 {rabi['first_return_ns']:.1f} ns")
+            if "decay_ns" in rabi:
+                details.append(f"振幅衰减时间 τ {rabi['decay_ns']:.1f} ns")
         if "相位" in steps:
             phase = steps["相位"]
-            details.append(f"方差最低 f₂ {phase['f2_mhz']:.2f} MHz · 平均 P00 {phase['p00_mean']:.1%}")
+            repeat = phase.get("psk_repeats", 1)
+            repeat_note = f" · 连续 PSK {repeat} 次" if repeat > 1 else ""
+            details.append(f"方差最低 f₂ {phase['f2_mhz']:.2f} MHz · 平均 P00 {phase['p00_mean']:.1%}{repeat_note}")
         if "pulse_ns" in result and "脉宽" in steps:
-            self.result_title.setText("CZ 工作点")
+            self.result_title.setText("锁定工作点" if (result.get("optimization") or {}).get("locked") else "初始工作点")
             self.result_params.setText(f"{result['f2_mhz']:.2f} MHz  /  {result['phase_deg']}°  /  每段 {result['pulse_ns']} ns")
             details.append(f"t_PSK {result['pulse_ns']} ns · t_420 {result['t_420_ns']} ns")
             for key, target in (("single", self.kpi_single), ("pair", self.kpi_pair)):
                 k, n = steps["脉宽"][key]
-                target.setText(f"{k/n:.1%} ({k}/{n})" if n else "—")
+                target.setText(f"{k/n:.1%}\n{k}/{n}" if n else "—")
         if "Z 补偿" in steps:
             z = steps["Z 补偿"]
             population, population_total = z.get("even", z["odd"])
@@ -1316,14 +1535,26 @@ class MainWindow(QMainWindow):
             details.append(f"内态校准 {len(result['readout']['thresholds'])} 通道")
         if "bell" in result:
             bell = result["bell"]["overall"]
-            details.append(f"Bell 保真度 {bell['fidelity']:.1%} · 留存 {bell['retention']:.1%}")
-        if result.get("conditional_ramsey", {}).get("status") == "pending_addressing":
-            details.append("第 11、12 步线路已保存 · 等待 A/B 寻址配置")
-        elif "conditional_ramsey" in result:
-            details.append(f"条件相位 {result['conditional_ramsey']['conditional_phase_deg']:.1f}°")
-        if "process_fidelity_bounds" in result.get("hofmann", {}):
-            low, high = result["hofmann"]["process_fidelity_bounds"]
-            details.append(f"单次 CZ 过程保真度区间 {low:.1%}–{high:.1%}")
+            details.insert(0, f"Bell 态保真度 {bell['fidelity']:.1%}（直接判态）· 留存 {bell['retention']:.1%}")
+            corrected = result["bell"].get("readout_corrected") or {}
+            corrected_fidelity = corrected.get("overall", {}).get("fidelity")
+            if corrected_fidelity is not None:
+                details.insert(0, f"Bell 态保真度 {corrected_fidelity:.1%}（读出校正估计）")
+        if echo_phase:
+            details.append(f"回波相位偏差 {echo_phase['offset_deg']:+.1f}° · {echo_phase['direction']}")
+        returns = [f"{row['depth']} 次 {row['success_rate']:.1%}" for row in echo.get("rows", ())
+                   if row.get("depth", 0) and not row.get("no_cz") and row.get("success_rate") is not None]
+        if returns:
+            details.append("回波返回率 · " + " / ".join(returns))
+        if echo.get("reason"):
+            details.append(echo["reason"])
+        opt = result.get("optimization") or {}
+        if opt.get("decision"):
+            lo, hi = opt["delta_ci"]
+            details.insert(0, f"{opt['decision']} · ΔJ 95% 区间 [{lo:+.1%}, {hi:+.1%}]")
+        if result.get("rb", {}).get("summary"):
+            depth = result["rb"]["summary"][-1]
+            details.insert(0, f"RB {depth['layers']} 层 · 含损失返回 {depth['success']:.1%} · 留存 {depth['retention']:.1%}")
         if details:
             self.result_details.setText("\n".join(details))
             self.result_details.show()
@@ -1348,6 +1579,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def on_thread_finished(self):
         self.estimate_timer.stop()
+        # finished can be emitted before Qt completes the worker thread's deferred deletion.
+        self.thread.wait()
         self.thread = self.worker = self.stop_event = None
         self.set_busy(False)
         self.refresh_resume(update_estimate=False)

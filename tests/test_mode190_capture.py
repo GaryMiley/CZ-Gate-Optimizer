@@ -39,6 +39,16 @@ def test_mode190_analysis_uses_last_external_row_and_preserves_raw_short_windows
     with pytest.raises(ValueError, match="ARM 190 应收到 16 行"):
         _calibration_counts(lines[:-1], 24, report, config)
 
+    config["calibration"]["task"] = "cz_echo"
+    echo = _calibration_counts(lines, 24, report, config)
+    assert echo["raw_counts"] == result["raw_counts"]
+    assert echo["counts"] == result["counts"]
+
+    config["calibration"]["task"] = "phase_repeat"
+    repeat = _calibration_counts(lines, 24, report, config)
+    assert repeat["counts"] == result["counts"]
+    assert "raw_counts" not in repeat
+
     config["calibration"]["task"] = "check"
     config["manual_thresholds"] = {}
     diagnostic = _calibration_counts(lines, 24, report, config)

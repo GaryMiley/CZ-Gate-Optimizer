@@ -152,10 +152,11 @@ def calibration_templates(arm_mode=999):
     directory = Path(__file__).with_name("sequences")
     if arm_mode == 190:
         p00 = directory / "CZ190_P00_5short.fseq"
-        return {"excitation": p00, "psk": p00, "check": p00,
+        bell = directory / "CZ190_BELL_POPULATION_5short.fseq"
+        return {"excitation": p00, "psk": p00, "check": p00, "phase_repeat": p00,
                 "readout": directory / "CZ190_READOUT_5short.fseq",
                 "z": directory / "CZ190_Z_5short.fseq",
-                "bell_population": directory / "CZ190_BELL_POPULATION_5short.fseq",
+                "bell_population": bell, "cz_echo": bell, "rb": bell,
                 "bell_parity": directory / "CZ190_BELL_PARITY_5short.fseq"}
     return {"excitation": directory / "CZ_EXCITATION_PSK_ADDR.fseq",
             "psk": directory / "PSK.fseq", "z": directory / "CZ_Z_BLOWAWAY_999.fseq"}
@@ -167,7 +168,8 @@ class HardwareBackend:
     point_overhead = 8.0  # Initial estimate includes one 3-second tail.
     cycle_seconds = 0.30830324
 
-    def __init__(self, config: HardwareConfig, *, calibration=None, run_folder=None, diagnostic_only=False):
+    def __init__(self, config: HardwareConfig, *, calibration=None, run_folder=None, diagnostic_only=False,
+                 workflow_steps=None):
         if config.arm_mode not in (999, 190):
             raise ValueError("ARM 模式须为 999 或 190")
         arm_mode = config.arm_mode
@@ -183,10 +185,6 @@ class HardwareBackend:
                              loading_readouts="1,-1", thresholds="")
         self.data = _validate(config)
         self.addressing = None
-        if self.templates and arm_mode == 190 and not diagnostic_only and config.addressing_profile.strip():
-            from .local_timing import read_addressing
-            path = _path(config.addressing_profile, "已验证的局域寻址配置")
-            self.addressing = read_addressing(path, self.data["pair_channels"])
         if self.templates:
             self.data["frequency_bounds"] = [10000, 12000]
             if max(self.data["channel_ids"]) >= 24 or len(self.data["single_channels"]) < 2:
@@ -223,12 +221,31 @@ class HardwareBackend:
         self.cycle_seconds = cycle
         if self.templates and not diagnostic_only:
             self.resonance_pulse_ns = result["resonance_pulse_ns"]
-            z_request = self.root / "preflight-z.json"
-            _write_request(z_request, {**self.data, "sequence": str(self.templates["z"]),
-                                      "calibration": {"kind": "Z 补偿预检", "axis": "t_ramsey",
-                                                      "values": [5, 25], "blow": arm_mode == 999,
-                                                      "task": "z" if arm_mode == 190 else None}})
-            self._invoke("fpga_root", "preflight", z_request)
+            if arm_mode == 999 or workflow_steps is None or 12 in workflow_steps:
+                z_request = self.root / "preflight-z.json"
+                _write_request(z_request, {**self.data, "sequence": str(self.templates["z"]),
+                                          "calibration": {"kind": "Z 补偿预检", "axis": "t_ramsey",
+                                                          "values": [5, 25], "blow": arm_mode == 999,
+                                                          "task": "z" if arm_mode == 190 else None}})
+                self._invoke("fpga_root", "preflight", z_request)
+            if arm_mode == 190 and (workflow_steps is None or {9, 10} & workflow_steps):
+                echo_request = self.root / "preflight-echo.json"
+                _write_request(echo_request, {**self.data, "sequence": str(self.templates["cz_echo"]),
+                                              "calibration": {"kind": "双 CZ 回波预检", "axis": None,
+                                                              "values": [], "blow": False,
+                                                              "task": "cz_echo",
+                                                              "parameters": {"echo_blocks": 5}}})
+                self._invoke("fpga_root", "preflight", echo_request)
+            if arm_mode == 190 and (workflow_steps is None or 11 in workflow_steps):
+                phase_request = self.root / "preflight-echo-phase.json"
+                _write_request(phase_request, {**self.data, "sequence": str(self.templates["cz_echo"]),
+                                               "calibration": {"kind": "回波相位预检", "axis": None,
+                                                               "values": [], "blow": False, "task": "cz_echo",
+                                                               "parameters": {
+                                                                   "echo_blocks": calibration.echo_phase_blocks,
+                                                                   "analysis_axis": "minus",
+                                                                   "analysis_z_ns": calibration.bell_z_quarter_ns}}})
+                self._invoke("fpga_root", "preflight", phase_request)
         if not diagnostic_only:
             self._invoke("fpga_root", "instrument", request)
         from .fpga_handoff import PortRequest
@@ -323,15 +340,19 @@ class HardwareBackend:
             if self.config.arm_mode != 190:
                 raise ValueError("此测量需要 ARM MODE 190 的五短窗时序")
             if task == "local":
-                if parameters.get("operations") and not parameters.get("addressing") and self.addressing:
-                    parameters["addressing"] = self.addressing
                 if parameters.get("sequence"):
                     sequence = _path(parameters["sequence"], "现场核对过的寻址时序")
-                elif parameters.get("operations") and parameters.get("addressing"):
-                    sequence = self.templates["bell_population"]
                 else:
-                    raise ValueError("请提供经现场核对的寻址映射或寻址时序")
-            elif task in ("check", "readout", "z", "bell_population", "bell_parity"):
+                    if parameters.get("operations") and not parameters.get("addressing"):
+                        if self.addressing is None and self.config.addressing_profile.strip():
+                            from .local_timing import read_addressing
+                            path = _path(self.config.addressing_profile, "已验证的局域寻址配置")
+                            self.addressing = read_addressing(path, self.data["pair_channels"])
+                        parameters["addressing"] = self.addressing
+                    if not parameters.get("operations") or not parameters.get("addressing"):
+                        raise ValueError("请提供经现场核对的寻址映射或寻址时序")
+                    sequence = self.templates["bell_population"]
+            elif task in ("check", "readout", "z", "bell_population", "bell_parity", "phase_repeat", "cz_echo", "rb"):
                 sequence = self.templates[task]
             else:
                 raise ValueError(f"未知的 MODE 190 测量：{task}")

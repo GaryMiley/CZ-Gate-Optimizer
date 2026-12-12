@@ -38,7 +38,7 @@ class DesktopWindowTests(unittest.TestCase):
                 self.assertTrue(tabs.widget(1).isAncestorOf(window.hardware_fields["variables"]))
                 self.assertTrue(tabs.widget(2).isAncestorOf(window.fields["reference_pulse"]))
                 self.assertEqual(window.calibration_fields["rabi_step"][0].value(), 25)
-                self.assertEqual(window.calibration_fields["resonance_pulse_ns"][0].value(), 80)
+                self.assertEqual(window.calibration_fields["resonance_pulse_ns"][0].value(), 120)
                 window.calibration_fields["resonance_pulse_ns"][0].setValue(0)
                 window.hardware_fields["excitation_sequence"].setText("my-rydberg.fseq")
                 self.assertEqual(window.calibration_options().resonance_pulse_ns, 0)
@@ -51,6 +51,7 @@ class DesktopWindowTests(unittest.TestCase):
                 self.assertFalse(window.single_button.isHidden())
                 tabs.setCurrentIndex(1)
                 self.assertTrue(window.single_button.isHidden())
+                window.hardware_fields["output"].setText(str(Path(directory) / "runs"))
                 window.save_button.click()
                 self.assertTrue(window.config_path.is_file())
                 self.assertTrue(window.run_page.isAncestorOf(window.remaining))
@@ -99,11 +100,39 @@ class DesktopWindowTests(unittest.TestCase):
                 self.assertEqual(options.phases, tuple(range(0, 91, 15)))
                 settings = window.reference_settings()
                 self.assertEqual((settings.point.frequency_step, settings.shots), (11072, 24))
+                window.hardware_fields["output"].setText(str(Path(directory) / "runs"))
                 window.save_settings(settings)
                 saved = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual(saved["calibration"]["phase_frequency_points"], 4)
                 self.assertEqual(saved["reference"]["reference_shots"], 24)
                 self.assertNotIn("search", saved)
+            finally:
+                window.close()
+
+    def test_new_portable_folder_restores_settings_from_experiment_data(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "runs"
+            paths = [root / name / "settings.json" for name in ("first", "replacement")]
+            for path in paths:
+                path.parent.mkdir()
+                path.write_text(json.dumps({"hardware": {"output": str(output)}}), encoding="utf-8")
+            window = MainWindow(config_path=paths[0])
+            try:
+                window.hardware_fields["variables"].setText(str(root / "today.fvars.json"))
+                window.calibration_fields["rabi_shots"][0].setValue(37)
+                window.calibration_fields["rb_seeds"][0].setValue(5)
+                window.save_on_request()
+                saved = json.loads((output / "cz-optimizer-settings.json").read_text(encoding="utf-8"))
+                self.assertEqual(saved["calibration"]["rabi_shots"], 37)
+                self.assertEqual(saved["hardware"]["variables"], str(root / "today.fvars.json"))
+            finally:
+                window.close()
+            window = MainWindow(config_path=paths[1])
+            try:
+                self.assertEqual(window.calibration_options().rabi_shots, 37)
+                self.assertEqual(window.calibration_options().rb_seeds, 5)
+                self.assertEqual(window.hardware_fields["variables"].text(), str(root / "today.fvars.json"))
             finally:
                 window.close()
 
@@ -161,7 +190,8 @@ class DesktopWindowTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / "settings.json"
-            config.write_text(json.dumps({"mode": "simulation", "calibration": {"arm_mode": 190},
+            config.write_text(json.dumps({"mode": "simulation", "calibration": {"arm_mode": 190,
+                                                                                "bo_initial": 3, "bo_steps": 1, "bo_extensions": 0, "rb_seeds": 1, "z_compensation_enabled": False},
                                           "hardware": {"output": str(root / "runs")}}), encoding="utf-8")
             window = MainWindow(config_path=config)
             try:
@@ -178,8 +208,68 @@ class DesktopWindowTests(unittest.TestCase):
                 self.assertNotEqual(window.active_output, check)
                 report = json.loads((window.active_output / "calibration.json").read_text(encoding="utf-8"))
                 self.assertEqual(report["status"], "completed", report)
-                self.assertEqual(report["workflow"][-1]["number"], 13)
+                self.assertEqual(report["workflow"][-1]["number"], 15)
+                self.assertEqual(window.stage_states[4].text(), "✓ 完成")
+                self.assertEqual(window.workflow_rows[13][1].text(), "✓ 完成")
+                self.assertEqual(window.workflow_rows[14][1].text(), "✓ 完成")
                 self.assertIn("Bell", window.result_details.text())
+                self.assertIn("回波", window.result_details.text())
+                expected = ("cz-echo.svg", "search.svg", "cz-echo-phase.svg", "z-compensation.svg", "bell-population.svg", "bell-parity.svg", "rb-retention.svg", "rb.svg")
+                for index, filename in enumerate(expected, 4):
+                    window.show_plot_page(index)
+                    self.assertEqual(window.plot_file.name, filename)
+                    self.assertTrue(window.plot.renderer().isValid())
+                self.assertFalse(window.plot_next.isEnabled())
+                picker = window.start_step_picker
+                self.assertEqual(picker.count(), 10)
+                self.assertIn("第 10 步", picker.itemText(picker.findData(6)))
+                picker.setCurrentIndex(picker.findData(7))
+                self.assertEqual(window.start_button.text(), "从第 11 步开始")
+                window.start_button.click()
+                self.wait_for_run(window)
+                folder = window.active_output
+                calls = [json.loads(line)["task"] for line in (folder / "calibration-measurements.jsonl").read_text(
+                    encoding="utf-8").splitlines()]
+                self.assertEqual(calls[:4], ["cz_echo"] * 4)
+                self.assertEqual(calls[-6:], ["rb"]*6)
+                self.assertEqual(window.workflow_rows[10][1].text(), "✓ 沿用")
+                window.rerun_steps_edit.setText("10,5,6")
+                self.assertEqual(window.start_button.text(), "按指定步骤重做")
+                window.start_button.click()
+                self.wait_for_run(window)
+                report = json.loads((window.active_output / "calibration.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["rerun_steps"], [5, 6, 10])
+                self.assertEqual(report["status"], "completed", report)
+            finally:
+                window.close()
+
+    def test_mode190_settings_and_plot_navigation_preserve_mode999(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "settings.json"
+            config.write_text(json.dumps({"mode": "simulation", "calibration": {"arm_mode": 190},
+                                          "hardware": {"output": str(root / "runs")}}), encoding="utf-8")
+            window = MainWindow(config_path=config)
+            try:
+                self.assertIn("1 / 12", window.plot_caption.text())
+                self.assertTrue(window.calibration_fields["z_coarse_shots"][0].isEnabled())
+                window.calibration_fields["psk_repeats"][0].setValue(3)
+                window.calibration_fields["echo_shots"][0].setValue(24)
+                window.save_settings(window.reference_settings())
+                saved = json.loads(config.read_text(encoding="utf-8"))["calibration"]
+                self.assertNotIn("z_compensation_enabled", saved)
+                self.assertEqual((saved["psk_repeats"], saved["echo_shots"]), (3, 24))
+                window.show_plot_page(4)
+                self.assertIn("双 CZ 回波", window.plot_caption.text())
+
+                window.arm_mode_picker.setCurrentIndex(window.arm_mode_picker.findData(999))
+                self.assertIn("5 / 5", window.plot_caption.text())
+                self.assertTrue(window.auto_scan.isHidden())
+                self.assertTrue(window.calibration_fields["z_coarse_shots"][0].isEnabled())
+                self.assertFalse(window.plot_next.isEnabled())
+                window.arm_mode_picker.setCurrentIndex(window.arm_mode_picker.findData(190))
+                self.assertFalse(window.auto_scan.isHidden())
+                self.assertTrue(window.plot_next.isEnabled())
             finally:
                 window.close()
 
@@ -231,6 +321,6 @@ class DesktopWindowTests(unittest.TestCase):
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
         window.thread.finished.connect(loop.quit)
-        timer.start(10000)
+        timer.start(60000)
         loop.exec()
-        self.assertIsNone(window.thread, "模拟运行超过 10 秒")
+        self.assertIsNone(window.thread, "模拟运行超过 60 秒")

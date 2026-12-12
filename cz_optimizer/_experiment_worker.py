@@ -11,7 +11,8 @@ import time
 
 
 SCAN_TRIGGER_OUTPUT = "frequency_scan"
-MODE190_READOUT_TASKS = {"check", "readout", "z", "bell_population", "bell_parity", "local"}
+MODE190_READOUT_TASKS = {"check", "readout", "z", "bell_population", "bell_parity", "local", "cz_echo", "rb"}
+ECHO_MICROWAVE_TIMES = ("t_microwave_3_2pi", "t_microwave_half", "t_microwave_quarter")
 
 
 def _plain_json(path):
@@ -94,11 +95,17 @@ def _prepare_control(config, pulse=None, shots=1):
     control = ControlService()
     control.load_project(config["project"], validate=False)
     control.import_sequence(config["sequence"])
-    control.import_shared_variables(config["variables"])
-    project = control.snapshot()
     calibration = config.get("calibration")
     arm_mode = config.get("arm_mode", 999)
     task = calibration.get("task") if calibration and arm_mode == 190 else None
+    if task in ("cz_echo", "rb"):
+        from fpga_python_control.shared_variable_io import load_shared_variable_table
+
+        table = load_shared_variable_table(config["variables"])
+        for name in ECHO_MICROWAVE_TIMES:
+            _mode190_pulse_time(table.variables, name)
+    control.import_shared_variables(config["variables"])
+    project = control.snapshot()
     excitation = calibration and _is_excitation(calibration["kind"])
     gate_variables = ("t_420",) if excitation else ("t_PSK", "t_420")
     if task in ("readout", "local"):
@@ -130,12 +137,14 @@ def _prepare_control(config, pulse=None, shots=1):
     # Preview one cycle, separately from the finite block's program/loop size.
     _, cycle = control.preview_cycle()
     if calibration is not None and arm_mode == 190:
-        _verify_mode190_windows(cycle, real_short_count=task not in (None, "check"))
+        _verify_mode190_windows(cycle, real_short_count=task in MODE190_READOUT_TASKS - {"check"})
     artifact = control.compile()
-    if task == "local" and config.get("block"):
+    archive_names = {"local": "local-characterization.fseq", "phase_repeat": "phase-repeat.fseq",
+                     "cz_echo": "cz-echo.fseq", "rb": "global-rb.fseq"}
+    if task in archive_names and config.get("block"):
         from fpga_python_control.sequence_io import export_sequence_bundle
 
-        export_sequence_bundle(control.snapshot(), Path(config["block"]) / "local-characterization.fseq")
+        export_sequence_bundle(control.snapshot(), Path(config["block"]) / archive_names[task])
     if artifact.scan is not None and calibration is None:
         raise ValueError("单点采集要求关闭 FPGA 自身扫描")
     if calibration and calibration["axis"] == "cz_psk_deg":
@@ -234,6 +243,155 @@ def _replace_mode190_cz_with_idle(project):
     )
 
 
+def _mode190_pulse_time(variables, name):
+    variable = variables.get(name)
+    if (variable is None or variable.value_type != "time" or type(variable.value) is not int
+            or variable.value <= 0 or variable.value % 5):
+        raise ValueError(f"当天共享变量表须提供正的 5 ns 倍数 {name}")
+    return variable.value
+
+
+def _mode190_stage(project, name):
+    matches = [index for index, stage in enumerate(project.stages)
+               if stage.enabled and stage.name.strip() == name]
+    if len(matches) != 1:
+        raise ValueError(f"MODE 190 时序需要唯一启用的 {name} 阶段")
+    return matches[0]
+
+
+def _mode190_psk_copy(project, index, no_cz):
+    from copy import deepcopy
+    from fpga_python_control.logic_engine import expand_logic_stage
+    from fpga_python_control.shared_variables import apply_shared_values
+
+    stage = project.stages[index]
+    if stage.kind != "logic" or stage.repeat_count != 1:
+        raise ValueError("MODE 190 重复激发需要单次完整的 PSK 逻辑段")
+    if not no_cz:
+        return deepcopy(stage)
+    apply_shared_values(project)
+    dark = expand_logic_stage(project, stage).stage
+    if dark.dac_events:
+        raise ValueError("等时无激发时序不支持 PSK 逻辑段内的 DAC 事件")
+    dark.name = "PSK 等时无激发"
+    excitation = {"Rydberg_420", "Rydberg_1013"}
+    # Keep the PSK phase-control edge for NI lead validation even with no excitation light.
+    dark.pulses = [pulse for pulse in dark.pulses if pulse.channel not in excitation]
+    dark.periodic_pulses = [pulse for pulse in dark.periodic_pulses if pulse.channel not in excitation]
+    return dark
+
+
+def _mode190_trap_hold(name, duration, *, microwave=False, global_z=False):
+    from fpga_python_control.models import PulseGroupMember, Stage
+
+    channels = [PulseGroupMember("dipole"), PulseGroupMember("shutter_pgc_3D")]
+    if microwave:
+        channels.append(PulseGroupMember("microwave"))
+    if global_z:
+        channels.append(PulseGroupMember("Rydberg_420"))
+    return Stage.hold_stage(name, duration, channels)
+
+
+def _replace_mode190_stages(project, start, stop, stages):
+    if start >= stop:
+        raise ValueError("MODE 190 门序位置不正确")
+    delta = len(stages) - (stop - start)
+    for block in project.repeat_blocks:
+        if (start < block.start_stage < stop or start <= block.end_stage < stop - 1):
+            raise ValueError("MODE 190 门序不能跨越重复读出块边界")
+        if block.start_stage >= stop:
+            block.start_stage += delta
+        if block.end_stage >= stop - 1:
+            block.end_stage += delta
+    project.stages[start:stop] = stages
+
+
+def _prepare_mode190_repeated_gates(project, task, parameters):
+    from copy import deepcopy
+
+    no_cz = parameters.get("no_cz", False)
+    if type(no_cz) is not bool:
+        raise ValueError("无激发设置须为布尔值")
+    psk_index = _mode190_stage(project, "PSK")
+    gate = _mode190_psk_copy(project, psk_index, no_cz)
+    gap = _mode190_pulse_time(project.shared_variables, "t_circuit_idle")
+    wait = _mode190_trap_hold("恢复阱等待", gap)
+    if task == "phase_repeat":
+        repeats = parameters.get("psk_repeats", 1)
+        if type(repeats) is not int or not 1 <= repeats <= 9:
+            raise ValueError("PSK 连续次数须为 1–9")
+        gates = [gate]
+        for _ in range(repeats - 1):
+            gates.extend((deepcopy(wait), deepcopy(gate)))
+        _replace_mode190_stages(project, psk_index, psk_index + 1, gates)
+        return
+
+    if task == "rb":
+        pump = _mode190_stage(project, "PUMP")
+        readout = _mode190_stage(project, "RAMP_TRAP_1")
+        if no_cz or not pump < psk_index < readout or not any(
+                b.enabled and b.repeat_count == 5 and b.start_stage <= pump < readout <= b.end_stage
+                for b in project.repeat_blocks):
+            raise ValueError("RB 须放在五次制备与读出之间")
+        z = parameters["t_ramsey"]
+        layers = parameters["layers"]
+        rotations = parameters["gates"]
+        if (type(z) is not int or z <= 0 or z % 5 or type(layers) is not int or layers not in range(6)
+                or len(rotations) != 11):
+            raise ValueError("RB 需要有效的 Z 补偿与 11 个全局转动")
+        pi2 = _mode190_pulse_time(project.shared_variables, "t_microwave_quarter")
+        body = [deepcopy(wait)]
+        for idx, rotation in enumerate(rotations):
+            angles = rotation["z_ns"]
+            if (len(angles) != 3 or any(type(t) is not int or t < 0 or t % 5 for t in angles)
+                    or rotation["cz_after"] is not (idx < (layers + 3 if layers else 0))):
+                raise ValueError("RB 门表不符合层数或 5 ns 刻度")
+            for j, ns in enumerate(angles):
+                if ns:
+                    body.extend((_mode190_trap_hold("RB Z", ns, global_z=True), deepcopy(wait)))
+                if j < 2:
+                    body.extend((_mode190_trap_hold("RB X(π/2)", pi2, microwave=True), deepcopy(wait)))
+            if rotation["cz_after"]:
+                body.extend((deepcopy(gate), deepcopy(wait),
+                             _mode190_trap_hold("RB Z 补偿", z, global_z=True), deepcopy(wait)))
+        _replace_mode190_stages(project, pump+1, readout, body)
+        return
+
+    depth = parameters.get("echo_blocks")
+    if type(depth) is not int or not 0 <= depth <= 10:
+        raise ValueError("双 CZ 回波的 m 须为 0–10")
+    pump = _mode190_stage(project, "PUMP")
+    readout = _mode190_stage(project, "RAMP_TRAP_1")
+    if not pump < psk_index < readout or not any(
+        block.enabled and block.repeat_count == 5 and block.start_stage <= pump < readout <= block.end_stage
+        for block in project.repeat_blocks
+    ):
+        raise ValueError("双 CZ 回波须在五次制备和读出的重复块内")
+    widths = [_mode190_pulse_time(project.shared_variables, name) for name in ECHO_MICROWAVE_TIMES]
+    prep, flip, analyze = [_mode190_trap_hold(f"双 CZ 回波 {label}", width, microwave=True)
+                           for label, width in zip(("X(3π/2)", "X(π)", "X(π/2)"), widths, strict=True)]
+    body = [deepcopy(wait), prep, deepcopy(wait)]
+    for _ in range(depth):
+        body.extend(deepcopy(stage) for stage in (gate, wait, flip, wait, gate, wait))
+    axis = parameters.get("analysis_axis")
+    if axis is None:
+        body.extend((analyze, deepcopy(wait)))
+    else:
+        if axis not in ("plus", "minus"):
+            raise ValueError("回波相位分析轴须为 plus 或 minus")
+        z_ns = parameters.get("analysis_z_ns")
+        if type(z_ns) is not int or z_ns <= 0 or z_ns % 5:
+            raise ValueError("回波分析 Z(π/2) 须为正的 5 ns 倍数")
+        pi4 = _mode190_pulse_time(project.shared_variables, "t_microwave_1_4pi")
+        pi2 = widths[2]
+        body.extend((_mode190_trap_hold("回波相位 · 全局 Z(π/2)", z_ns, global_z=True), deepcopy(wait)))
+        mw_ns = pi4 if axis == "plus" else pi4 + pi2
+        mw_name = "X(π/4)" if axis == "plus" else "X(3π/4)"
+        body.append(_mode190_trap_hold(f"回波相位 · {mw_name}", mw_ns, microwave=True))
+        body.append(_mode190_trap_hold("相位分析等时等待", gap + (pi2 if axis == "plus" else 0)))
+    _replace_mode190_stages(project, pump + 1, readout, body)
+
+
 def _prepare_calibration_project(project, calibration, pulse, shots, *, arm_mode=999):
     from dataclasses import replace
     from fpga_python_control.models import ScanAxis, SharedVariable
@@ -244,6 +402,8 @@ def _prepare_calibration_project(project, calibration, pulse, shots, *, arm_mode
     excitation = _is_excitation(kind)
     task = calibration.get("task") if arm_mode == 190 else None
     parameters = calibration.get("parameters") or {}
+    if task in ("bell_population", "bell_parity", "rb") and not parameters.get("t_ramsey"):
+        raise ValueError("Bell 和 RB 必须提供工作点对应的 Z 补偿 t_ramsey")
     if task == "readout" or (task == "local" and not parameters.get("operations")):
         variables = {}
     elif excitation:
@@ -311,6 +471,8 @@ def _prepare_calibration_project(project, calibration, pulse, shots, *, arm_mode
         marker["READOUT_X_IDLE"].enabled = not flip
     if task == "check" or (task in ("z", "bell_population", "bell_parity") and parameters.get("no_cz")):
         _replace_mode190_cz_with_idle(project)
+    if task in ("phase_repeat", "cz_echo", "rb"):
+        _prepare_mode190_repeated_gates(project, task, parameters)
     if task == "local" and parameters.get("operations") and parameters.get("addressing"):
         if __package__:
             from .local_timing import build_local_timing

@@ -124,3 +124,77 @@ def test_bell_reports_target_phase_not_just_contrast():
     inverted = bell_result(population, parity[2:] + parity[:2], phases)
     assert inverted["fidelity"] == pytest.approx(0)
     assert inverted["contrast"] == pytest.approx(1)
+
+
+@pytest.mark.parametrize("bright_state", [0, 1])
+def test_bell_readout_estimate_corrects_each_pair_before_pooling(bright_state):
+    from cz_optimizer.characterization import bell_readout_correction
+
+    phases = [0, 45, 90, 135]
+    pairs = [(0, 1), (2, 3)]
+    error_rates = [(0.10, 0.20), (0.15, 0.05), (0.22, 0.12), (0.08, 0.10)]
+    responses = [np.array([[1 - up, down], [up, 1 - down]]) for up, down in error_rates]
+    channels = {
+        str(channel): dict(zip(("false_bright_rate", "false_dark_rate"),
+                               (up, down) if bright_state else (down, up), strict=True))
+        for channel, (up, down) in enumerate(error_rates)
+    }
+
+    def counts(population):
+        per_pair = []
+        for (first, second), trials in zip(pairs, [20000, 60000], strict=True):
+            detected = np.kron(responses[first], responses[second]) @ population
+            per_pair.append({"pair": [first, second], "population": np.rint(detected * trials).astype(int).tolist(),
+                             "loaded": trials // 4, "retained": trials // 5})
+        return {"population": np.sum([row["population"] for row in per_pair], axis=0).tolist(),
+                "loaded": sum(row["loaded"] for row in per_pair), "retained": sum(row["retained"] for row in per_pair),
+                "per_pair": per_pair}
+
+    population = counts([0.5, 0, 0, 0.5])
+    parity = [counts(values) for values in ([0, .5, .5, 0], [.25] * 4, [.5, 0, 0, .5], [.25] * 4)]
+    direct = bell_result(population, parity, phases)
+    corrected = bell_readout_correction(population, parity, phases,
+                                        {"bright_state": bright_state, "channels": channels})
+    assert corrected["assessment"] == "factorized_readout_estimate"
+    assert direct["fidelity"] < .8
+    assert corrected["overall"]["population"] == pytest.approx([.5, 0, 0, .5], abs=1e-4)
+    assert corrected["overall"]["fidelity"] == pytest.approx(1, abs=1e-4)
+    assert corrected["overall"]["retention"] == direct["retention"] == .8
+    assert [row["pair"] for row in corrected["per_pair"]] == [list(pair) for pair in pairs]
+
+    channels.pop("2")
+    assert bell_readout_correction(population, parity, phases,
+                                   {"bright_state": bright_state, "channels": channels}) is None
+
+
+def test_bell_and_echo_plots_render_separate_axes(tmp_path):
+    from xml.etree import ElementTree
+
+    from cz_optimizer.calibration_plot import MODE190_EXTRA_PLOT_PAGES, PLOT_PAGES, bell_plots, echo_phase_plot, echo_plot
+
+    phases = [0, 45, 90, 135]
+    population = {"population": [45, 5, 5, 45], "retained": 20, "loaded": 25}
+    parity = [{"population": row} for row in ([5, 45, 45, 5], [25] * 4, [45, 5, 5, 45], [25] * 4)]
+    direct = bell_result(population, parity, phases)
+    correction = dict(direct, population=[.49, .01, .01, .49], even_population=.98)
+    bell_plots(tmp_path, direct, phases, correction=correction,
+               pop_intervals=[[.40, .50], [.01, .09], [.01, .09], [.4, .5]],
+               parity_intervals=[[-.9, -.7], None, [.7, .9], None])
+    echo_plot(tmp_path / "cz-echo.svg",
+              [{"depth": 0, "no_cz": True, "success_rate": .95, "retention": .99},
+               {"depth": 2, "success_rate": .83, "retention": .94, "success_interval": [.79, .87]},
+               {"depth": 2, "no_cz": True, "success_rate": .90, "retention": .97}])
+    echo_phase_plot(tmp_path / "cz-echo-phase.svg",
+                    {"offset_deg": 4.0, "interval_deg": [1.0, 7.0], "direction": "高于 180°",
+                     "rows": [{"no_cz": flag, "parity": value, "parity_interval": None}
+                              for flag, value in ((True, 0.), (True, 0.), (False, -.07), (False, .07))]})
+
+    assert len(PLOT_PAGES) == 5
+    paths = {title: tmp_path / name for title, name in MODE190_EXTRA_PLOT_PAGES[:4]}
+    text = {title: " ".join(ElementTree.parse(path).getroot().itertext()) for title, path in paths.items()}
+    assert "|00⟩" in text["Bell 布居"] and "读出校正" in text["Bell 布居"]
+    assert "-100%" in text["Bell 宇称"] and "读出校正" in text["Bell 宇称"]
+    assert "误差条按实验循环重采样" in text["Bell 宇称"]
+    assert "双原子留存" in text["双 CZ 回波"] and "总 CZ 次数" in text["双 CZ 回波"]
+    assert "无激发对照留存" in text["双 CZ 回波"]
+    assert "Z+X" in text["回波相位诊断"] and "+4.0°" in text["回波相位诊断"]

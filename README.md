@@ -1,35 +1,35 @@
 # CZ 门优化器
 
-Windows 实验台软件，控制中性原子 CZ 门校准和表征。支持 ARM MODE 190 的五短窗内态读出，以及 MODE 999 的三次外态读出兼容流程。
+[下载 v0.6.0 Windows x64 便携版](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.6.0) · [使用说明与交互线路图](docs/使用说明.html) · [历史版本](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases)
 
-## 下载
+完整解压后打开 `CZGateOptimizer.exe`。用浏览器打开同目录下的 `使用说明.html` 可查看设置、时序、统计口径、预计用时和续跑方法。公开包不含实验室配置、外部设备软件或实验数据。
 
-- [v0.5.0 Windows x64 便携版](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.5.0)
-- [v0.4.11 历史发布包](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.4.11)
+## MODE 190 工作流
 
-完整解压后打开 `CZGateOptimizer.exe`。详细配置见包内的 `使用说明.html`，或在源码中查看 [MODE 190 流程与时序](docs/2026-12-04-CZ-单MODE标定流程与修改说明.md)。
+1. 预先核对 ARM 模板、通道和当天的共享变量表。先检查计数，在软件中从第 5 步开始。读出顺序为两次 5 ms 外态、五次 1 ms 内态和一次 5 ms 外态。
+2. 第 5–8 步自动找 1013 右谷，拟合集体 Rabi，扫描频率与相位并复核脉宽。第 4 步内态读出校准安排在第 8 步之后。
+3. 第 9 步测无 CZ 对照和初始点 A 的 1–5 块双 CZ 回波。第 10 步使用 1、3、5 块搜索频率、相位和脉宽，最后按 A、B、B、A 顺序各测 1–5 块。确认有改善才锁定候选 B，否则保留 A。
+4. 第 11 步做全局相位诊断，第 12 步为锁定工作点标定全局 Z 补偿。第 13、14 步测 Bell 和全局对称随机线路，第 15 步归档。全程无需 A/B 单独寻址。MODE 999 另保留三次外态读出的兼容流程。
 
-## 从源码运行
+回波分数衡量含损失的返回表现。Bell 结果衡量制备态的保真度。五层 RB 显示固定随机线路集合上的短深度趋势，恢复用的 CZ 独立计数。这些结果均不能直接当作单个 CZ 的平均门保真度。
 
-使用 Windows x64 与 Python 3.11 或更新版本。
+## 上机前
 
-```powershell
-python -m pip install -e .
-python -m cz_optimizer
-```
+先在模拟模式核对流程。实机需配置 FPGA 控制、串口采集、数据分析软件、工程、共享变量表和设备连接。核对微波各转角时间、全局 Z 的角度标尺、触发首点和回绕。更换硬件或怀疑共振漂移时勾选一次「强制全范围搜索」。新版经离线测试，仍需在对应硬件上验收。
 
-模拟模式可从界面切换。实际设备运行需要本实验台的 FPGA 控制、串口采集和数据分析软件，以及对应的工程和变量表。
+## 源码与检查
 
-## 研究学习
-
-[CZ 门研究笔记](docs/cz-circuit-study.html)整理了 Bell 态保真度、论文的双 CZ 回波与贝叶斯优化、以及 MODE 190 的 RB 方案。下载 HTML 后用浏览器打开即可查看线路图和交互示例。
-
-## 测试与打包
+使用 Windows x64 和 Python 3.11 或更新版本，建议新建独立虚拟环境。
 
 ```powershell
 python -m pip install -e '.[test,release]'
+python -m cz_optimizer
 python -m pytest -q
+python docs/verify_rb5_design.py
+python -m cz_optimizer --offline-check ./offline-run
 python build_release.py
 ```
 
-实验机预设可通过 `--lab-profile` 打进便携包。该参数指定包含 `settings.json` 和 `lab-devices.json` 的本地目录。
+离线检查只运行模拟流程，输出目录须为新目录。缺少实验室 SDK 和示例工程时会跳过本地时序编译测试。实验室自用的便携包可指定 `--lab-profile`，目录应包含 `settings.json` 和 `lab-devices.json`，请勿提交本地配置。
+
+[研究笔记](docs/cz-circuit-study.html)提供论文背景和线路推导。具体操作以随包说明书为准。

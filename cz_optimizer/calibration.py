@@ -14,9 +14,15 @@ from scipy.signal import find_peaks
 
 from .calibration_plot import PLOT_PAGES, phase_plot, resonance_plot, rabi_plot, width_plot, z_plot
 from .core import Progress
+from .resonance import NoCalibration, cache_file, cache_key, fit_right_valley, history, measure as auto_resonance
 
 
 STEP_NAMES = ("共振", "Rabi", "相位", "脉宽", "Z 补偿")
+MODE190_STEPS = (5, 6, 7, 8, 4, 9, 10, 11, 12, 13, 14)
+MODE190_STARTS = (5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+MODE190_RESULT_KEYS = {4: "readout", 9: "echo", 10: "optimization", 11: "echo_phase", 13: "bell", 14: "rb"}
+MODE190_EXTRA_PLOTS = {9: ("cz-echo.svg",), 10: ("search.svg",), 11: ("cz-echo-phase.svg",),
+                       13: ("bell-population.svg", "bell-parity.svg"), 14: ("rb.svg", "rb-retention.svg", "rb-circuits.json")}
 
 
 @dataclass(frozen=True)
@@ -24,7 +30,14 @@ class CalibrationOptions:
     resonance_start: int = 10700
     resonance_stop: int = 11300
     resonance_step: int = 30
-    resonance_pulse_ns: int = 80
+    resonance_pulse_ns: int | None = None
+    full_step: int = 50
+    full_shots: int = 8
+    fine_step: int = 20
+    fine_shots: int = 20
+    fine_half: int = 200
+    valley_threshold: float = .30
+    history_hours: int = 24
     resonance_coarse_shots: int = 16
     resonance_fine_shots: int = 25
     rabi_points: int = 21
@@ -36,19 +49,19 @@ class CalibrationOptions:
     z_fine_shots: int = 24
     z_control_shots: int = 24
     detuning_coefficient: float = .377371
-    phase_frequency_start: int = 5
+    phase_frequency_start: int | None = None
     phase_frequency_step: int = 5
-    phase_frequency_points: int = 6
+    phase_frequency_points: int | None = None
     phase_start: int = 0
     phase_step: int = 15
     phase_points: int = 12
     phase_scan_shots: int = 50
+    psk_repeats: int = 1
     pair_floor: float = .85
     manual_thresholds: tuple[int, ...] = ()
     external_frequency_sweep: bool = False
     ni_phase_sweep: bool = False
     arm_mode: int = 999
-    resonance_shots: int = 20
     diagnostic_shots: int = 20
     readout_shots: int = 100
     readout_pi_ns: int = 22800
@@ -58,20 +71,56 @@ class CalibrationOptions:
     bell_phase_points: int = 12
     bell_phase_shots: int = 30
     bell_z_quarter_ns: int = 165
+    echo_shots: int = 30
+    bo_freq: int = 10
+    bo_phase: int = 15
+    bo_width: int = 15
+    bo_initial: int = 8
+    bo_steps: int = 12
+    bo_extensions: int = 2
+    bo_extra: int = 5
+    verify_shots: int = 50
+    rb_shots: int = 20
+    rb_seed: int = 195000
+    rb_seeds: int = 8
+    echo_phase_blocks: int = 1
+    echo_phase_shots: int = 50
     local_phase_start: int = 0
     local_phase_step: int = 45
     local_phase_points: int = 8
     local_shots: int = 25
     truth_shots: int = 50
 
+    def __post_init__(self):
+        for key, default in (("resonance_pulse_ns", 120 if self.arm_mode == 190 else 80),
+                             ("phase_frequency_start", 15 if self.arm_mode == 190 else 5),
+                             ("phase_frequency_points", 3 if self.arm_mode == 190 else 6)):
+            if getattr(self, key) is None:
+                object.__setattr__(self, key, default)
+
     def validate(self, *, require_thresholds=False):
         if self.arm_mode not in (190, 999):
             raise ValueError("ARM 模式须为 190 或 999")
         if self.arm_mode == 190:
-            shots = (self.resonance_shots, self.diagnostic_shots, self.readout_shots,
-                     self.bell_population_shots, self.bell_phase_shots, self.local_shots, self.truth_shots)
+            if not (1 <= self.full_step <= 100 and 2000 % self.full_step == 0
+                    and 1 <= self.fine_step <= 50 and self.fine_half % self.fine_step == 0
+                    and 3*self.fine_step <= self.fine_half <= 1000
+                    and 0 < self.valley_threshold < 1 and 1 <= self.history_hours <= 720):
+                raise ValueError("粗扫步长须整除 20 MHz，精扫步长须整除半宽且单侧至少 3 步")
+            if not (1 <= self.bo_freq <= 30 and 5 <= self.bo_phase <= 30 and 5 <= self.bo_width <= 30
+                    and self.bo_phase % 5 == self.bo_width % 5 == 0
+                    and 2 <= self.bo_initial <= 32 and 1 <= self.bo_steps <= 64
+                    and 0 <= self.bo_extensions <= 4 and 1 <= self.bo_extra <= 20
+                    and 1 <= self.rb_seeds <= 99 and 0 <= self.rb_seed <= 1000000000):
+                raise ValueError("请检查搜索范围、5 ns / 5° 步进、预算和 RB 种子")
+            shots = (self.full_shots, self.fine_shots, self.verify_shots, self.rb_shots, self.diagnostic_shots, self.readout_shots,
+                     self.bell_population_shots, self.bell_phase_shots, self.echo_shots, self.echo_phase_shots)
             if any(type(n) is not int or not 3 <= n <= 1000 for n in shots):
                 raise ValueError("MODE 190 每点轮数须在 3–1000 之间")
+            if type(self.psk_repeats) is not int or not 1 <= self.psk_repeats <= 9:
+                raise ValueError("第 7 步每轮 PSK 次数须在 1–9 之间")
+            if type(self.echo_phase_blocks) is not int or not 1 <= self.echo_phase_blocks <= 10:
+                raise ValueError("第 11 步回波块数须为 1–10")
             if not _width(self.readout_pi_ns) or not _width(self.bell_z_quarter_ns):
                 raise ValueError("微波 π 和分析 Z π/2 时长须是正的 5 ns 倍数")
             for name, first, stride, points in (
@@ -129,7 +178,14 @@ class CalibrationOptions:
         return list(range(self.resonance_start, self.resonance_stop + 1, self.resonance_step))
 
 
-def estimate_seconds(options, cycle, overhead, start_step=1):
+def scan_seconds(o, cycle, overhead, local=False):
+    fine = 2*o.fine_half//o.fine_step+1
+    full = 0 if local else 2000//o.full_step+1
+    blocks = (1+bool(full)) if o.external_frequency_sweep else full+fine
+    return (full*o.full_shots+fine*o.fine_shots)*cycle + blocks*overhead
+
+
+def estimate_seconds(options, cycle, overhead, start_step=1, rerun_steps=(), local=False):
     fs = options.phase_frequency_points
     phase_points = fs * options.phase_points
     resonance_points = len(options.resonance_frequencies)
@@ -141,18 +197,26 @@ def estimate_seconds(options, cycle, overhead, start_step=1):
               16 * options.z_coarse_shots + 9 * options.z_fine_shots + options.z_control_shots)
     blocks = (resonance_blocks, 1, phase_blocks, 4, 3)
     if options.arm_mode == 190:
-        rounds = (resonance_points * options.resonance_shots, *rounds[1:4],
-                  rounds[4] + 2 * options.readout_shots +
-                  options.bell_population_shots + options.bell_phase_points * options.bell_phase_shots)
-        blocks = (1 if options.external_frequency_sweep else resonance_points, *blocks[1:4], 7)
+        repeated = options.psk_repeats > 1
+        budget = options.bo_initial + options.bo_steps
+        search = 3*(budget-1+budget//5)
+        rb = 6*options.rb_seeds
+        rounds = (0, rounds[1], rounds[2]+repeated*options.phase_scan_shots, rounds[3],
+                  2*options.readout_shots, 7*options.echo_shots,
+                  search*options.echo_shots + 20*options.verify_shots, 4*options.echo_phase_shots,
+                  rounds[4], options.bell_population_shots + options.bell_phase_points*options.bell_phase_shots,
+                  rb*options.rb_shots)
+        blocks = (0, 1, phase_blocks+repeated, 4, 2, 7, search+20, 4, 3, 2, rb)
+        selected = set(rerun_steps or MODE190_STEPS[MODE190_STEPS.index(MODE190_STARTS[start_step-1]):])
+        if not rerun_steps and start_step == 5:
+            selected.add(4)
+        scan = scan_seconds(options, cycle, overhead, local) if 5 in selected else 0
+        return scan + sum(n * cycle + b * overhead for number, n, b in zip(MODE190_STEPS, rounds, blocks, strict=True)
+                   if number in selected)
     return sum(rounds[start_step-1:]) * cycle + sum(blocks[start_step-1:]) * overhead
 
 
 class Stopped(Exception):
-    pass
-
-
-class NoCalibration(Exception):
     pass
 
 
@@ -177,54 +241,7 @@ def lowest_p00(frequencies, rows, near):
     return min(points, key=lambda item: (_rate(item[1]), -item[1][1], abs(item[0] - near)))
 
 
-def fit_right_valley(frequencies, rows):
-    """Fit the resolved right-hand dip on raw P00 points, weighted by occupancy."""
-    points = [(f / 100, count[0], count[1])
-              for f, row in zip(frequencies, rows, strict=True) if (count := row["pair"])[1]]
-    if len(points) < 7:
-        raise NoCalibration("右谷拟合的有效频点不足")
-    x, k, n = np.asarray(points).T
-    y = k / n
-    kernel = np.array([.15, .70, .15])
-    smoothed = np.convolve(np.pad(y, (1, 1), mode="edge"), kernel, mode="valid")
-    candidates, _ = find_peaks(-smoothed, prominence=.065)
-    candidates = [i for i in candidates if 2 <= i < len(x) - 2
-                  and np.min(y[i-1:i+2]) < .30]
-    if not candidates:
-        raise NoCalibration("未找到两侧有采样且实测 P00 低于 30% 的右谷")
-    center = candidates[-1]
-    peaks, _ = find_peaks(smoothed[:center], prominence=.045)
-    early = [i for i in peaks if i <= len(x) // 3 and smoothed[i] - min(smoothed[:i+1]) >= .10]
-    start = early[-1] if early else 0
-    if center - start < 2:
-        raise NoCalibration("右谷左侧采样不足")
-    x, y, n, k = (a[start:] for a in (x, y, n, k))
-    center -= start
-    low = int(np.argmin(y[max(0, center-2):center+3])) + max(0, center-2)
-    if y[low] >= .30:
-        raise NoCalibration("右谷实测最低 P00 未低于 30%")
-
-    def lorentz(f, baseline, depth_fraction, f0, gamma):
-        return baseline * (1 - depth_fraction / (1 + np.square((f-f0)/gamma)))
-
-    grid_step = float(np.min(np.diff(x)))
-    center_lo = x[max(1, center-3)]
-    center_hi = x[min(len(x)-2, center+3)]
-    baseline = float(np.clip(max(y), .05, 1.))
-    depth_fraction = float(np.clip(1 - y[low] / baseline, .05, 1.))
-    try:
-        (base, fraction, f0, gamma), _ = curve_fit(
-            lorentz, x, y, p0=(baseline, depth_fraction, x[center], .25), sigma=1/np.sqrt(n),
-            bounds=([.05, .03, center_lo, grid_step/3], [1., 1., center_hi, x[-1]-x[0]]))
-    except (RuntimeError, ValueError) as error:
-        raise NoCalibration("右谷洛伦兹拟合未收敛") from error
-    return {"f0_mhz": round(float(f0), 2), "lowest_mhz": float(x[low]),
-            "lowest_count": [int(k[low]), int(n[low])], "fit_start_mhz": float(x[0]),
-            "fit_parameters": [float(base), float(base * fraction), float(f0), float(gamma)],
-            "selection": "right_valley_lorentzian"}
-
-
-def fit_rabi(widths, rows, key, period_hint):
+def fit_rabi(widths, rows, key, period_hint, *, with_decay=False):
     x = np.asarray(widths, dtype=float)
     successes, totals = np.array([v[key] for v in rows]).T
     mask = totals > 0
@@ -252,7 +269,7 @@ def fit_rabi(widths, rows, key, period_hint):
     first_return = origin + period - np.arctan(1 / (omega * decay)) / omega
     grid = np.linspace(min(widths), max(widths), 240)
     fitted = tuple(zip(grid, curve(grid, *best_fit), strict=True))
-    return float(period), float(first_return), fitted
+    return (float(period), float(first_return), fitted) + ((float(decay),) if with_decay else ())
 
 
 def _first_peak(widths, rows, metric):
@@ -356,6 +373,52 @@ def resume_steps(previous, start_step, mode):
     return prefix[:start_step-1]
 
 
+def mode190_plan(previous, start_step=1, rerun_steps=()):
+    """Validate dependencies using semantic results, never recycled numeric IDs."""
+    if not 1 <= start_step <= len(MODE190_STARTS):
+        raise ValueError("MODE 190 起点须为第 5–14 步")
+    first = 4 if start_step == 5 else MODE190_STARTS[start_step-1]
+    requested = set(rerun_steps or MODE190_STEPS[MODE190_STEPS.index(first):])
+    if not requested.issubset(MODE190_STEPS):
+        raise ValueError("仅重做步骤可填写 4–14")
+    previous = previous or {}
+    archived = dict(zip((5, 6, 7, 8, 12), completed_steps(previous)))
+    readout = previous.get("readout") or {}
+    if readout.get("thresholds") and readout.get("bright_state") in (0, 1):
+        archived[4] = readout
+    if previous.get("schema") == 6:
+        for number, key in MODE190_RESULT_KEYS.items():
+            data = previous.get(key) or {}
+            if number != 4 and data and data.get("status", "completed") == "completed":
+                archived[number] = data
+    else:
+        archived.pop(12, None)
+    # Do not carry downstream validation across a changed workpoint or readout.
+    if requested & {4, 7, 8}:
+        for number in range(9, 15):
+            archived.pop(number, None)
+    if requested & {9, 10}:
+        for number in range(11 if 10 in requested else 10, 15):
+            archived.pop(number, None)
+    if 12 in requested:
+        archived.pop(13, None)
+        archived.pop(14, None)
+    last_required = max(MODE190_STEPS.index(number) for number in requested)
+    plan = []
+    for index, number in enumerate(MODE190_STEPS):
+        if number in requested:
+            plan.append((number, None))
+        elif number in archived:
+            plan.append((number, archived[number]))
+        elif number in (11, 13) and rerun_steps:
+            continue
+        elif index < last_required:
+            raise ValueError(f"第 {number} 步缺少可沿用结果，请把它也选为重做")
+        else:
+            break
+    return plan
+
+
 def _update_summary(result):
     steps = result["steps"]
     if steps:
@@ -367,19 +430,26 @@ def _update_summary(result):
         width = steps[3]
         result.update(f2_mhz=steps[2]["f2_mhz"], pulse_ns=width["pulse_ns"],
                       t_420_ns=2*width["pulse_ns"], phase_deg=width["phase_deg"])
+    if (result.get("optimization") or {}).get("locked"):
+        f, phase, pulse = result["optimization"]["locked"]
+        result.update(f2_mhz=f/100, phase_deg=phase, pulse_ns=pulse, t_420_ns=2*pulse)
     if len(steps) == 5:
         result["z_ns"] = steps[4]["z_ns"]
 
 
 def run_calibration(options, rig, output, stop, notify=lambda update: None, *, checkpoint=None,
-                    start_step=1, previous=None, mode="simulation"):
+                    start_step=1, previous=None, mode="simulation", rerun_steps=(), force_full=False, on_scan=None):
     options.validate()
     output = Path(output)
-    prefix = resume_steps(previous, start_step, mode)
     mode190 = options.arm_mode == 190
-    if prefix and previous.get("arm_mode", 999) != options.arm_mode:
-        raise ValueError("续跑的 ARM 模式与归档不一致")
-    source = Path(previous["output"]) if prefix else None
+    if rerun_steps and not mode190:
+        raise ValueError("指定重做步骤适用于 MODE 190")
+    plan = mode190_plan(previous, start_step, rerun_steps) if mode190 else ()
+    prefix = [] if mode190 else resume_steps(previous, start_step, mode)
+    has_reuse = bool(prefix) or any(saved is not None for _, saved in plan)
+    if has_reuse and (previous.get("arm_mode", 999) != options.arm_mode or previous.get("mode", mode) != mode):
+        raise ValueError("续跑的运行方式和 ARM 模式须与归档一致")
+    source = Path(previous["output"]) if has_reuse else None
     if source is not None and source.resolve() == output.resolve():
         raise ValueError("续跑须保存到新的实验目录")
     output.mkdir(parents=True, exist_ok=True)
@@ -394,8 +464,11 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
               "output": str(output), "start_step": start_step, "active_step": start_step,
               "arm_mode": options.arm_mode}
     if mode190:
-        result["workflow"] = [{"number": index + 5, "status": "reused", "elapsed": item.get("elapsed")}
-                              for index, item in enumerate(prefix) if index < 4]
+        result["schema"] = 6
+        result["workflow"] = []
+        result["active_step"] = None
+        if rerun_steps:
+            result["rerun_steps"] = [number for number, saved in plan if saved is None]
     if source is not None:
         result["resumed_from"] = str(source)
     _update_summary(result)
@@ -405,11 +478,15 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
 
     def record():
         result["elapsed"] = monotonic()-started
-        if result["status"] == "running" and result["active_step"] is not None:
+        if result["status"] == "running" and (result["active_step"] is not None or result.get("active_workflow_step")):
             result["step_elapsed"] = monotonic()-step_started
         _write(output/"calibration.json", result)
         if checkpoint is not None:
-            checkpoint(deepcopy(result))
+            preview = dict(result)
+            if "optimization" in preview:
+                preview["optimization"] = {k: v for k, v in preview["optimization"].items()
+                                           if k in ("status", "locked", "delta_ci", "decision")}
+            checkpoint(deepcopy(preview))
 
     def take(kind, frequency, phase=0, pulse=150, shots=12, *, axis=None, values=(), blow=False,
              task=None, parameters=None):
@@ -435,13 +512,19 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
         return [take(kind, f, pulse=pulse, shots=shots)["counts"][0] for f in frequencies]
 
     def resonance():
-        coarse = options.resonance_frequencies
         if mode190:
-            rows = resonance_scan("共振扫频", coarse, options.resonance_shots)
-            resonance_plot(resonance_chart, coarse, rows)
-            fit = fit_right_valley(coarse, rows)
-            resonance_plot(resonance_chart, coarse, rows, fit=fit)
+            if on_scan:
+                on_scan()
+            def fallback(reason):
+                nonlocal estimate
+                estimate += scan_seconds(options, rig.cycle_seconds, rig.point_overhead)
+                notify(Progress(max(0., estimate-monotonic()+started), estimate, reason+" · 回退全搜"))
+            fit = auto_resonance(options, resonance_scan, resonance_chart, cached, fallback)
+            if stop.is_set():
+                raise Stopped
+            _write(cache, dict(config=key, finished=fit["finished"], f0_mhz=fit["f0_mhz"]))
             return fit
+        coarse = options.resonance_frequencies
         coarse_rows = resonance_scan("共振粗扫", coarse, options.resonance_coarse_shots)
         resonance_plot(resonance_chart, coarse, coarse_rows)
         seed, coarse_count = lowest_p00(coarse, coarse_rows, (coarse[0] + coarse[-1]) / 2)
@@ -460,13 +543,13 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
         widths = list(options.rabi_widths)
         rows = take("Rabi 扫宽", f0, shots=options.rabi_shots, axis="t_420", values=widths)["counts"]
         rabi_plot(rabi_chart, widths, rows)
-        pair_fit = fit_rabi(widths, rows, "pair", 170)
+        pair_fit = fit_rabi(widths, rows, "pair", 170, with_decay=True)
         rabi_plot(rabi_chart, widths, rows, pair_fit)
-        t2, peak2, _ = pair_fit
+        t2, peak2, _, decay = pair_fit
         collective_mhz = 1000 / t2
         equivalent_mhz = collective_mhz / np.sqrt(2)
         f1 = round((f0_mhz - options.detuning_coefficient * equivalent_mhz / 2) * 100)
-        return dict(T2_ns=t2, first_return_ns=peak2, omega2_mhz=collective_mhz,
+        return dict(decay_ns=decay, T2_ns=t2, first_return_ns=peak2, omega2_mhz=collective_mhz,
                     inferred_omega1_mhz=float(equivalent_mhz), f1_mhz=f1/100)
 
     def phase_scan():
@@ -479,17 +562,28 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
         phases = options.phases
         phase_cache = {}
         phase_statistics = []
+        repeats = options.psk_repeats if mode190 else 1
+        repeated_scan = {}
+        minimum_recovery = options.pair_floor ** repeats
+        if repeats > 1:
+            repeated_scan = dict(task="phase_repeat", parameters={"psk_repeats": repeats})
+            control = take("相位无激发对照", frequencies[0], phases[0], trial, options.phase_scan_shots,
+                           task="phase_repeat", parameters={"psk_repeats": repeats, "no_cz": True})
+            result["phase_repeat_control"] = control["counts"][0]
+            record()
         for f in frequencies:
             if options.ni_phase_sweep:
                 rows = take("相位扫描", f, phases[0], trial, options.phase_scan_shots,
-                            axis="cz_psk_deg", values=phases)["counts"]
+                            axis="cz_psk_deg", values=phases, **repeated_scan)["counts"]
             else:
-                rows = [take("相位扫描", f, p, trial, options.phase_scan_shots)["counts"][0] for p in phases]
+                rows = [take("相位扫描", f, p, trial, options.phase_scan_shots, **repeated_scan)["counts"][0]
+                        for p in phases]
             phase_cache[f] = rows
             rates = [rate for row in rows if (rate := _rate(row["pair"])) is not None]
             complete = len(rates) == len(phases)
             phase_statistics.append({"frequency_step": f, "valid_phases": len(rates),
                                      "p00_mean": mean(rates) if rates else None,
+                                     "p00_min": min(rates) if rates else None,
                                      "p00_variance": pvariance(rates) if complete else None})
             result["phase_statistics"] = phase_statistics
             phase_plot(phase_chart, phase_cache, phases, f1, phase_statistics)
@@ -498,9 +592,9 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
         if not eligible:
             raise NoCalibration("相位扫描中每个频点都缺少至少一个相位的有效双装载数据")
         if mode190:
-            eligible = [item for item in eligible if item["p00_mean"] >= options.pair_floor]
+            eligible = [item for item in eligible if item["p00_mean"] >= minimum_recovery]
             if not eligible:
-                raise NoCalibration("第 7 步各频点的平均双原子 P00 均低于设置的回捕下限")
+                raise NoCalibration(f"第 7 步各频点的平均双原子 P00 均低于回捕下限 {minimum_recovery:.1%}")
         selected = min(eligible, key=lambda item: (item["p00_variance"], -item["p00_mean"]))
         f2 = selected["frequency_step"]
         single = [(_rate(row["single"]), phase) for phase, row in zip(phases, phase_cache[f2], strict=True)
@@ -510,6 +604,7 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
         if phase2 is None:
             raise NoCalibration("方差最低频点缺少单原子有效数据，无法确定 PSK 相位")
         return dict(frequencies=frequencies, frequency_statistics=phase_statistics, phase_bounds=[min(phases), max(phases)],
+                    psk_repeats=repeats, p00_minimum=minimum_recovery if mode190 else None,
                     f2_mhz=f2/100, phase_deg=phase2, p00_variance=selected["p00_variance"], p00_mean=selected["p00_mean"])
 
     def width_scan():
@@ -573,36 +668,100 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
             if stop.is_set():
                 raise Stopped
             rig = rig()
-        estimate = estimate_seconds(options, rig.cycle_seconds, rig.point_overhead, start_step)
-        for index in range(start_step-1, len(operations)):
-            if mode190 and index == 4:
-                from .mode190 import acquire_readout
-                result["active_workflow_step"] = 4
+        key = cache_key(options, mode, getattr(rig, "config", None))
+        root = output.parent.parent if output.parent.name.isdigit() and len(output.parent.name) == 8 else output.parent
+        cache = cache_file(root, key)
+        if mode190:
+            result["config_key"] = key
+            if has_reuse and previous.get("config_key", key) != key:
+                raise NoCalibration("实验配置已变更，请从第 5 步重新校准")
+        cached = None if force_full or not mode190 else history(cache, key, options.history_hours)
+        estimate = estimate_seconds(options, rig.cycle_seconds, rig.point_overhead, start_step, rerun_steps,
+                                    local=cached is not None)
+        if mode190:
+            from .mode190 import acquire_readout, archive_characterization, measure_bell, measure_echo, measure_echo_phase
+
+            from .search import optimize
+            from .rb import measure as measure_rb
+
+            def extend(count, budget):
+                nonlocal estimate
+                circuits = 3*(count+1+(budget+count)//5-budget//5)
+                estimate += circuits*(options.echo_shots*rig.cycle_seconds+rig.point_overhead)
+
+            timings = {item["number"]: item for item in (previous or {}).get("workflow", [])}
+            extra = {
+                4: lambda: acquire_readout(options, take, result),
+                9: lambda: measure_echo(options, take, result, output, record),
+                10: lambda: optimize(options, take, result, output, record, extend),
+                11: lambda: measure_echo_phase(options, take, result, output),
+                13: lambda: measure_bell(options, take, result, output),
+                14: lambda: measure_rb(options, take, result, output, record, stop),
+            }
+            reason = None
+            for number, saved in plan:
+                if number in (13, 14):
+                    workpoint = [result["f2_mhz"], result["phase_deg"], result["pulse_ns"]]
+                    if not result.get("z_ns") or result["steps"][4].get("workpoint") != workpoint:
+                        raise NoCalibration("当前工作点缺少匹配的 Z 补偿，请重做第 12 步")
+                result["active_workflow_step"] = number
+                index = {5: 0, 6: 1, 7: 2, 8: 3, 12: 4}.get(number)
+                result["active_step"] = index+1 if index is not None else None
+                step_started = monotonic()
+                if saved is None:
+                    record()
+                    data = operations[index]() if index is not None else extra[number]()
+                    if number == 12:
+                        data["workpoint"] = [result["f2_mhz"], result["phase_deg"], result["pulse_ns"]]
+                    status = data.get("status", "completed")
+                    elapsed = monotonic()-step_started
+                    if number == 9:
+                        reason = data.get("reason")
+                else:
+                    data = deepcopy(saved)
+                    status = "reused"
+                    elapsed = timings.get(number, {}).get("elapsed", data.get("elapsed"))
+                    files = (PLOT_PAGES[index][1],) if index is not None else MODE190_EXTRA_PLOTS.get(number, ())
+                    for filename in files:
+                        if (source / filename).is_file():
+                            copyfile(source / filename, output / filename)
+                entry = {"number": number, "status": status, "elapsed": elapsed}
+                if saved is not None:
+                    entry["source_run"] = timings.get(number, {}).get("source_run", str(source))
+                if index is not None:
+                    step = {"name": STEP_NAMES[index], "elapsed": elapsed, **data}
+                    if saved is not None:
+                        step.setdefault("source_run", str(source))
+                    result["steps"].append(step)
+                else:
+                    result[MODE190_RESULT_KEYS[number]] = data
+                result["workflow"].append(entry)
+                result.update(active_step=None, step_elapsed=None)
+                _update_summary(result)
+                record()
+                notify(Progress(max(0., estimate-monotonic()+started), estimate, f"第 {number} 步已处理"))
+                if reason:
+                    break
+            result["active_workflow_step"] = 15
+            record()
+            archive_characterization(options, result, output)
+            result.pop("active_workflow_step", None)
+            if reason:
+                result.update(status="no_result", reason=f"{reason} · 已保存本轮数据")
+            else:
+                result.update(status="completed", reason="所选实验步骤和数据已保存")
+        else:
+            for index in range(start_step-1, len(operations)):
+                result["active_step"] = index + 1
                 step_started = monotonic()
                 record()
-                result["readout"] = acquire_readout(options, take, result)
-                result["workflow"].append({"number": 4, "status": "completed", "elapsed": monotonic()-step_started})
-            result["active_step"] = index + 1
-            if mode190:
-                result["active_workflow_step"] = index + 5
-            step_started = monotonic()
-            record()
-            data = operations[index]()
-            name = STEP_NAMES[index]
-            result["steps"].append({"name": name, "elapsed": monotonic()-step_started, **data})
-            if mode190:
-                result["workflow"].append({"number": index + 5, "status": "completed",
-                                           "elapsed": monotonic()-step_started})
-            result.update(active_step=None, step_elapsed=None)
-            _update_summary(result)
-            record()
-            notify(Progress(max(0., estimate-monotonic()+started), estimate, f"{name}完成"))
-        if mode190:
-            from .mode190 import characterize
-            characterize(options, rig, take, result, output, record)
-            result.pop("active_workflow_step", None)
-            result.update(status="completed", reason="CZ 校准与本次可用的门表征已保存")
-        else:
+                data = operations[index]()
+                name = STEP_NAMES[index]
+                result["steps"].append({"name": name, "elapsed": monotonic()-step_started, **data})
+                result.update(active_step=None, step_elapsed=None)
+                _update_summary(result)
+                record()
+                notify(Progress(max(0., estimate-monotonic()+started), estimate, f"{name}完成"))
             result.update(status="completed",reason="CZ 参数已校准 · Bell 态待验证")
     except Stopped:
         result.update(status="manual_stop",reason="已停止，结果保存至本次目录")
@@ -611,7 +770,7 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
     except Exception as error:
         result.update(status="fault",reason=str(error) or type(error).__name__)
     finally:
-        if result["active_step"] is not None:
+        if result["active_step"] is not None or result.get("active_workflow_step"):
             result["step_elapsed"] = monotonic()-step_started
         record()
     return result
@@ -627,9 +786,15 @@ class SimulatedCalibration:
                             task=None, parameters=None):
         if stop.is_set():
             return None
-        if task is not None:
+        if task is not None and task != "phase_repeat":
             from .mode190 import simulated_block
-            return simulated_block(task, parameters or {}, values, shots)
+            params = dict(parameters or {})
+            if task == "cz_echo" and not params.get("analysis_axis") and not params.get("no_cz"):
+                self.sim_index = getattr(self, "sim_index", 0) + 1
+                params["seed"] = 190 + self.sim_index
+                params["quality"] = .99 - min(.5, .0003*(frequency-10965)**2 +
+                                              .0002*(phase-50)**2 + .00008*(pulse-185)**2)
+            return simulated_block(task, params, values, shots)
         f = frequency/100
         result = []
         for value in values or [pulse]:
@@ -642,7 +807,7 @@ class SimulatedCalibration:
             odd = .02
             if kind.startswith("共振"):
                 single = .94-.82*np.exp(-.5*((f-110.2)/1.25)**2)-.33*np.exp(-.5*((f-104.)/1.2)**2)
-                pair = .96-.75*np.exp(-.5*((f-110.2)/.65)**2)-.29*np.exp(-.5*((f-108.3)/.28)**2)
+                pair = .96-.75*np.exp(-.5*((f-110.2)/.65)**2)-.78*np.exp(-.5*((f-104.)/.85)**2)
             elif axis == "t_420":
                 period = 170 if kind.startswith("Rabi") else 164
                 pair = .52+.43*np.cos(2*np.pi*(width-22)/period)
@@ -651,8 +816,14 @@ class SimulatedCalibration:
                 single, pair = .94, .95
                 odd = .52+.34*np.cos(2*np.pi*(z-135)/360)
             else:
-                pair = .97-.105*((f-109.42)/.29)**2-.025*(phase/165)**2
+                pair = .97-.105*((f-109.52)/.29)**2-.025*(phase/165)**2
                 single = .37+.57*np.exp(-.5*((phase-45)/43)**2)
+            if task == "phase_repeat":
+                repeat = parameters["psk_repeats"]
+                if parameters.get("no_cz"):
+                    single, pair = .99, .98
+                single = float(np.clip(single, 0, 1)) ** repeat
+                pair = float(np.clip(pair, 0, 1)) ** repeat
             def count(p):
                 return [int(np.clip(round(p*shots),0,shots)),shots]
             sites = [count(single-.01),count(single+.01)]

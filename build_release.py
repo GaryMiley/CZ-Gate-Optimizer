@@ -37,11 +37,13 @@ def main():
         python_exe.seek(offset)
         if python_exe.read(4) != b"PE\x00\x00" or struct.unpack("<H", python_exe.read(2))[0] != 0x8664:
             raise SystemExit("The portable Windows build requires an x64 Python executable.")
+    import scipy.stats
     RELEASE.mkdir(exist_ok=True)
     with TemporaryDirectory(prefix="cz-release-") as temp:
         build = Path(temp)
         subprocess.run([
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed",
+            "--add-data", f"{Path(scipy.stats.__file__).parent / '_sobol_direction_numbers.npz'}:scipy/stats",
             "--name", NAME, "--paths", str(ROOT),
             "--distpath", str(build / "dist"), "--workpath", str(build / "work"),
             "--specpath", str(build),
