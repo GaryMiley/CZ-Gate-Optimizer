@@ -27,9 +27,9 @@ def profile(path):
             raise ValueError(f"LabSuite 缺少 {key} 文件")
     root = Path(cfg["root"])
     release = read(root / "release.json")
-    if (release.get("id") != "LabSuite-1.3.1" or release.get("formal_release") is not True
+    if (release.get("id") not in ("LabSuite-1.3.1", "LabSuite-1.3.3") or release.get("formal_release") is not True
             or release.get("contract_revision") != "0.1.0-rc.7.dev1"):
-        raise ValueError("仅支持 LabSuite 1.3.1 正式安装")
+        raise ValueError("仅支持 LabSuite 1.3.1 或 1.3.3 正式安装")
     for domain in ("platform", "fpga", "acquisition", "processing"):
         folder = root / ("platform" if domain == "platform" else "apps/" + domain)
         digest = hashlib.sha256((folder / "module.json").read_bytes()).hexdigest()
@@ -40,6 +40,7 @@ def profile(path):
                  "apps/processing/src/experiment_data_processing/sdk/__init__.py"):
         if not (root / name).is_file():
             raise ValueError(f"LabSuite 安装缺少 {name}")
+    cfg["release"] = release["id"]
     return cfg
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cz-gate-optimizer"
-version = "0.7.0"
+version = "0.7.1"
 description = "Windows desktop controller for CZ gate parameter optimization"
 requires-python = ">=3.11"
 dependencies = ["PySide6>=6.8,<7", "numpy>=1.26,<3", "scipy>=1.12,<2"]

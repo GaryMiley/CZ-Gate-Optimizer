@@ -1,10 +1,10 @@
 # CZ 门优化器
 
-[下载 v0.7.0 Windows x64 便携版](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.7.0) · [使用说明与交互线路图](docs/使用说明.html) · [历史版本](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases)
+[下载 v0.7.1 Windows x64 便携版](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.7.1) · [使用说明与交互线路图](docs/使用说明.html) · [历史版本](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases)
 
-完整解压后打开 `CZGateOptimizer.exe`。用浏览器打开同目录下的 `使用说明.html` 可查看设置、时序、统计口径、预计用时和续跑方法。公开包不含实验室配置、外部设备软件或实验数据。
+[CZ 优化器快速上手](docs/快速上手.pdf) · 完整解压后打开 `CZGateOptimizer.exe`。用浏览器打开同目录下的 `使用说明.html` 可查看设置、时序、统计口径、预计用时和续跑方法。公开包不含实验室配置、外部设备软件或实验数据。
 
-## LabSuite 1.3.1 试用接入
+## LabSuite 1.3.1 / 1.3.3 试用接入
 
 [平台操作与配置说明 PDF](docs/LabSuite使用说明.pdf) · [HTML](docs/LabSuite使用说明.html) · 基础设置中接入文件留空继续使用旧版。新接口尚未通过现场硬件验证，需独立授权的客户端和设备配置。
 

@@ -303,7 +303,7 @@ class ExperimentWorker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, config_path: Path | None = None):
         super().__init__()
-        self.setWindowTitle("CZ 门优化 · 0.7.0")
+        self.setWindowTitle("CZ 门优化 · 0.7.1")
         self.resize(1190, 765)
         self.setMinimumSize(895, 620)
         self.setStyleSheet(STYLE)
@@ -880,7 +880,7 @@ class MainWindow(QMainWindow):
         suite_form = QFormLayout()
         self.hardware_field(suite_form, "labsuite", "LabSuite 接入文件", picker="labsuite")
         suite = self.hardware_fields["labsuite"]
-        suite.setPlaceholderText("留空使用旧便携版 · 选择 CZ 接入 JSON 启用 1.3.1 试用版")
+        suite.setPlaceholderText("留空使用旧便携版 · 选择 CZ 接入 JSON 启用 1.3.1 / 1.3.3 试用版")
         body.addLayout(suite_form)
         status = label("", "muted", True)
         body.addWidget(status)

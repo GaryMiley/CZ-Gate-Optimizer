@@ -60,6 +60,7 @@ def main():
         app = build / "dist" / NAME
         shutil.copy2(MANUAL, app / MANUAL.name)
         shutil.copy2(ROOT / "docs" / "LabSuite使用说明.html", app)
+        shutil.copy2(ROOT / "docs" / "快速上手.html", app)
         for file in profile_files:
             shutil.copy2(file, app / file.name)
         temporary_archive = RELEASE / f"{stem}.tmp"

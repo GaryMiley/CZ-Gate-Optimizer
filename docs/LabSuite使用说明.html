@@ -4,8 +4,8 @@
 @page{size:A4;margin:14mm}@media print{body{background:white;font-size:10pt;line-height:1.5}main{width:100%}header,article{border:none;padding:0;margin:0 0 14pt}header,header p,small{background:white;color:var(--ink)}nav,button,#count{display:none}h1{font-size:20pt}h2{font-size:16pt}h3{font-size:12pt}table,.sub,.flow div,.flow b{font-size:9pt}td,th{padding:6px}tr,.flow,label,.warn,.note,li{break-inside:avoid}h1,h2,h3,.num{break-after:avoid}a{text-decoration:none}*{print-color-adjust:exact}article.page{break-before:page}}
 </style>
 <style>@media print{article{break-before:page}article:first-of-type{break-before:auto}body,td,th{font-size:10.5pt}td,th{padding:6px}h2{font-size:16pt}}pre{background:#eef4f5;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}</style></head><body><main>
-<header><small>实验室操作参考　 /　LabSuite 1.3.1　 /　CZ v0.7.0</small><h1>LabSuite 实验操作说明</h1><p>适用于从三套独立程序迁移的实验人员。第一、二节说明平台本身的用法，第三、四节说明怎样接入 CZ 优化器。本文由优化器项目编写，接入功能尚待实机验证。</p></header>
-<nav><a href="#apps">软件对照</a><a href="#use">手动操作</a><a href="#cz">连接优化器</a><a href="#verify">首测与排查</a><a href="使用说明.html">CZ 校准说明</a><button onclick="window.print()">打印 / 存为 PDF</button></nav>
+<header><small>实验室操作参考　 /　LabSuite 1.3.1 与 1.3.3　 /　CZ v0.7.1</small><h1>LabSuite 实验操作说明</h1><p>适用于从三套独立程序迁移的实验人员。第一、二节说明平台本身的用法，第三、四节说明怎样接入 CZ 优化器。本文由优化器项目编写，接入功能尚待实机验证。</p></header>
+<nav><a href="#dlc">DLC 更新</a><a href="#dev">开发规范</a><a href="#apps">软件对照</a><a href="#use">手动操作</a><a href="#cz">连接优化器</a><a href="#verify">首测与排查</a><a href="使用说明.html">CZ 校准说明</a><button onclick="window.print()">打印 / 存为 PDF</button></nav>
 <article id="apps"><div class="num">01　 /　原有接口去向</div><h2>三套程序进入同一个平台</h2>
 <p>以前在优化器里填的三个软件目录，分别对应下表前三行。平台主页负责设备、环境、实验历史、应用启动与更新。三个应用仍保留自己的窗口，可以分别查看时序、串口数据和分析结果。</p>
 <table><thead><tr><th>原来用什么</th><th>现在在哪里</th><th>优化器怎样处理</th></tr></thead><tbody>
@@ -19,7 +19,7 @@
 <div class="note"><strong>如何判断是否要换接口</strong>　仍用旧三套软件时，继续用原来的三个目录和两个串口。改用 LabSuite 运行时，统一切到平台接口。单独把 FPGA 路径改为新平台目录会在预检时失败。</div></article>
 <article id="use"><div class="num">02　 /　不使用优化器时</div><h2>从打开平台到找到一次实验</h2>
 <div class="flow"><div><b>选环境</b>模拟环境练习，实验现场使用真实资源。</div><div><b>查工程</b>先导时序，再导当天变量表，复核扫描。</div><div class="key"><b>联动运行</b>FPGA 发起，串口跟随，等待封存。</div><div><b>查结果</b>实验历史定位记录，打开处理与拟合。</div></div>
-<h3>首次进入</h3><ol>
+<h3>1.3.3 新增功能</h3><p>已有 1.3.1 可从“软件更新”直接升到 1.3.3。打开“实验控制平台.cmd”，在“设备设置”确认串口。“本机应用 → 应用与设备扩展”可安装独立窗口和设备服务，查看占用、关闭空闲服务、更新或回退。选可信扩展的 manifest.json 后核对来源与环境。普通程序用“登记应用”。新增的模拟仪表示例不能直接控制现有 1013 和 420，仍保留原仪器接口。使用 AI 功能时升级后重选权限并重连，各扩展需另行授权。</p><h3>首次进入</h3><ol>
 <li>新机器先准备完整安装。若拿到 1.3.0 完整包与 1.3.1 增量更新，先装好对应基础版本，再按平台更新入口完成升级。更新前等设备和服务空闲，保留原有工程与数据。</li>
 <li>从“实验控制平台”打开应用。先用模拟环境熟悉界面。切换到“实验现场”后重新确认设备、串口、采集设置和保存目录。两边的设置、历史和授权分开管理。</li>
 <li>若只需看旧数据，直接进“实验历史”选目录，无需连接板卡。AI 接入为可选功能。使用该功能从 1.3.0 升级后需重新确认权限和连接，工程编辑、设备控制及目录读取分别核对。</li></ol>
@@ -31,7 +31,7 @@
 <h3>别人或优化器正在控制时</h3><p>在 FPGA 窗口用“查看运行时序”查看已提交快照，再用“对比改动”核对来源、变量和扫描。点“我的工程”返回自己的草稿。预览显示按工程计算的波形，实际输出另行测量。外部程序运行期间不要再从 GUI 启动第二份任务。</p>
 <h3>查找、分析与退出</h3><p>在“实验历史”按日期、目录或状态筛选，双击核对快照、执行记录和数据。手停的实验先查完整轮数、尾轮和未分配行，再决定是否分析部分数据。需要保留历史时选择保留原结果，后台输出位置在数据处理的“结果保存”中确认。结束后等采集与日志收尾，断开设备，再从平台“安全退出程序”检查空闲服务。</p></article>
 <article id="cz"><div class="num">03　 /　接入 CZ 优化器</div><h2>首次接入需要一份专用配置</h2>
-<p class="warn"><strong>试用功能。</strong> 仅面向有正式运行授权的 1.3.1 实验现场。没有客户端配置时继续用原便携版。优化器的模拟模式仅模拟 CZ 流程，不能验证 LabSuite 实机接口。</p>
+<p class="warn"><strong>试用功能。</strong> 仅面向有正式运行授权的 1.3.1 或 1.3.3 实验现场。没有客户端配置时继续用原便携版。优化器的模拟模式仅模拟 CZ 流程，不能验证 LabSuite 实机接口。</p>
 <ol><li>由平台维护者提供获授权的 LabClient 客户端配置、板卡连接配置、原生采集配置，以及两个服务各自的设备资源 ID 和安装 ID。核对服务对实验保存目录有登记输入、输出和写入权限。勿把令牌或密码放进下列文件。</li>
 <li>创建 UTF-8 文件 <code>cz-labsuite.json</code>。以下八项都需填写。示例路径仅说明格式，替换为现场真实值。相对路径以这份文件所在文件夹为基准。</li></ol>
 <pre>{
@@ -56,10 +56,34 @@
 <li>检查 1013 扫频首点与回绕。420 的 NI 相位步进另查触发总数、成功下发次数和实际相位。12 个相位、50 轮时每个频率应有 600 次触发。</li>
 <li>核对实机记录的运行编号、封存状态与数据哈希。完成短测和停止测试后再跑完整流程。核查回波及 RB 的动态时序时要包含还原段。</li></ol>
 <table><thead><tr><th>现象</th><th>先这样处理</th></tr></thead><tbody>
-<tr><td>仍要求 integration.json</td><td>检查是否已选接入文件，以及是否运行 v0.7.0。留空走旧版，不能通过补空文件解决。</td></tr>
+<tr><td>仍要求 integration.json</td><td>检查是否已选接入文件，以及是否运行 v0.7.1。留空走旧版，不能通过补空文件解决。</td></tr>
 <tr><td>版本或安装不匹配</td><td>核对正式安装与模块清单，确认两个服务的安装 ID 对应现场环境。不要混入模拟配置。</td></tr>
 <tr><td>无权登记文件</td><td>确认客户端获准使用本次输出目录及其子目录、连接配置和采集资源。请维护者核对授权，不修改套件内部配置。</td></tr>
 <tr><td>控制权被占用</td><td>先从实验历史确认原任务和控制方，等待正常退出。不要强抢串口。</td></tr>
 <tr><td>启动超时或状态未知</td><td>用 labsuite-run.json 中的请求编号和运行编号查平台记录。确认板卡停止、采集已封存、资源已释放前，不要再次点击运行或切换后端。</td></tr>
 <tr><td>缺行或找不到匹配目录</td><td>核对 raw 中 experiment.json 的运行编号、结束状态、写入权限和联动配置。保留原记录，不使用最新文件夹代替。</td></tr></tbody></table>
-<p class="note"><strong>退回原方式</strong>　确认平台已停止且端口空闲，清空“LabSuite 接入文件”，检查恢复的三个目录和两个 COM 口，保存设置。原始测量记录留在各自目录。</p></article></main></body></html>
+<p class="note"><strong>退回原方式</strong>　确认平台已停止且端口空闲，清空“LabSuite 接入文件”，检查恢复的三个目录和两个 COM 口，保存设置。原始测量记录留在各自目录。</p></article><article id="dlc"><div class="num">05　 /　1.3.3 设备扩展（DLC）</div><h2>收到新版本时，先看包里有什么</h2>
+<table><tbody><tr><td>独立 EXE 或 Python 工具</td><td>在 local/apps 下各放一个完整目录，再到“本机应用 → 登记应用”选入口。当前 CZGateOptimizer.exe 属于这一类，保留整个解压目录。更新后若入口、声明或依赖锁改变，重新登记。登记只负责启动，连接设备仍需接入配置。</td></tr>
+<tr><td>带 manifest.json 的扩展</td><td>走“本机应用 → 应用与设备扩展 → 安装或更新”，也可从“软件更新 → 扩展更新”进入。使用发布者提供的完整本地目录。仅有一个 EXE 或一份接入 JSON 不能按扩展安装。</td></tr>
+<tr><td>平台本体及内置三应用</td><td>走平台的软件更新渠道。自制工具不要写到内置 apps 目录。独立扩展按本地包更新，平台升级不替你发布这些扩展。</td></tr></tbody></table>
+<h3>使用者更新顺序</h3><ol>
+<li>确认来源、名称、版本、环境、操作权限和摘要。摘要应从可信渠道取得。收到的包不要自己用刷新命令重算摘要。未确认来源的扩展不要启用。</li>
+<li>等任务与数据收尾结束，检查控制者和未确认请求，关闭空闲服务。关窗不会自动释放设备。选新版 manifest.json，复核后空闲切换，确认参数并手动启动服务。</li>
+<li>先查状态与只读结果，再进行授权范围内的功能验收。遇到异常先查日志和原请求，必要时在扩展管理里回退。回退和卸载会保留设置、请求记录与数据。</li>
+<li>更新、回退或停用后，如需 AI 访问，重新设置该扩展权限。当前环境与扩展各有一层权限，实际按较小范围生效。保存并重连。安装、启停服务和接管占用由现场人员处理。</li></ol>
+<p class="note">参数在 <code>config/extensions</code>，日志在 <code>state/extensions/logs</code>，数据在 <code>data/extensions</code> 或 <code>data/local</code>。扩展目录会被更新替换，实验原始数据另存。</p>
+<h3>先用模拟仪表练习</h3><p>在套件根目录的 <code>platform/samples/extension-dev/</code> 找到 <code>extensions/virtual_meter/manifest.json</code>。安装到模拟环境，启用并保存初始示数，启动服务再打开窗口读取。配套的 <code>local/apps/meter_view</code> 可另复制后登记，验证两个窗口读取同一服务。此样例仅支持模拟。</p></article>
+<article id="dev"><div class="num">06　 /　给 DLC 开发者</div><h2>怎样交付一个可以升级的扩展</h2>
+<p>以下规范按 1.3.3 安装包内 <code>platform/samples/extension-dev/README.md</code> 和运行环境表整理。开发时把样例复制到自己的目录。与实验室设备有关的服务须另做实机验收。</p>
+<ul>
+<li><b>目录与版本</b>　每包一个 <code>extensions/&lt;id&gt;/</code> 目录，含 <code>manifest.json</code> 和 <code>app/</code>。声明格式 <code>labsuite-extension/1</code>。ID 最长 24 位，小写字母开头，只用小写字母、数字和单下划线，末尾不能为下划线。保持 ID 稳定，每次更新递增三段数字版本。</li>
+<li><b>环境与依赖</b>　区分 desktop 和 hardware。运行环境声明与本机 Python 应用的 labsuite.json 一致。按需使用共享 PyQt6、pyserial 或仅 SDK。专用库放 vendor，声明 private_lock 并维护 vendor.lock.json。文件清单限定 app、vendor 和依赖锁，勿往公共环境装包或复制公共库。EXE 使用自己的环境。</li>
+<li><b>窗口与服务</b>　纯窗口可省略 service、resource 并留空操作表。纯服务可省略 window。同一物理设备使用相同稳定的 resource 和唯一服务。打开时核对身份和占用，不得重复打开 FPGA 或采集串口。</li>
+<li><b>接口</b>　模块导入时不连接设备。由 <code>open_device(settings)</code> 初始化并在失败时释放资源。对象提供 <code>read</code>、<code>write</code>、<code>is_idle</code> 和 <code>close</code>。只分发清单内的操作。长任务返回编号并提供状态、进度和取消。任务、设备和数据都收尾才算空闲。</li>
+<li><b>操作声明</b>　名称最长 24 位，限小写字母、数字及下划线。避开 status、receipt、claim、release、start、close。逐项写 title、access、params。设置给出类型和默认值，数值有上下限、文本有长度限制。输入上限 16 KiB，返回 JSON 对象上限 24 KiB。大数据返回摘要或受控引用，日志与清单不放凭据。</li>
+<li><b>防重复</b>　写入前记录 request_id。超时后用同一编号查 receipt 和状态，未知时暂停，禁止另起编号重发。多步独占先 claim，确认空闲后 release。</li></ul>
+<h3>发布前检查</h3><p>在安装根目录执行。第二行只给开发者在自己维护的源目录刷新摘要。把示例路径换成实际开发目录，最后一行执行只读检查。通过后交付完整单目录及可信摘要。</p>
+<pre>.\platform\python.exe -I -B -X utf8 -m lab_control.devices profile
+.\platform\python.exe -I -B -X utf8 -m lab_control.devices check 'D:\Dev\my_device' --refresh
+.\platform\python.exe -I -B -X utf8 -m lab_control.devices check 'D:\Dev\my_device'</pre>
+</article></main></body></html>
