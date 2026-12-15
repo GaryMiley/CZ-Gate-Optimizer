@@ -615,6 +615,48 @@ def _wait_for_link(control, block, cycle, shots, transaction_id, phase_stepper=N
     return _capture_path(directory, block, link.run_id)
 
 
+def _arm_instruments(config, point, shots, block, instrument_cleanup):
+    calibration = config.get("calibration")
+    phase_stepper = None
+    if calibration and calibration["axis"] == "cz_1013_rf_10khz":
+        if not config.get("frequency_setup") or not config.get("phase_setup"):
+            raise ValueError("1013 外触发扫频需要 Lab Control Center 的 1013 和 420 设备配置")
+        if __package__:
+            from .phase_control import VisaSession, armed_frequency_sweep, set_or_read_phase
+        else:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from phase_control import VisaSession, armed_frequency_sweep, set_or_read_phase
+        phase = set_or_read_phase(config["phase_setup"], point["phase_deg"])
+        visa = instrument_cleanup.enter_context(VisaSession(config["frequency_setup"]["resource"]))
+        sweep = instrument_cleanup.enter_context(armed_frequency_sweep(
+            visa, calibration["values"], config["frequency_bounds"]))
+        instrument = {"phase_deg": phase, "ssg_sweep_config_readback": sweep,
+                      "frequency_steps_10khz": calibration["values"]}
+    else:
+        counter_only = (config.get("arm_mode") == 190 and calibration
+                        and calibration.get("task") in ("check", "readout"))
+        instrument = {"operation": "counter_only"} if counter_only else _instrument(config, point)
+        if calibration and calibration["axis"] == "cz_psk_deg":
+            setup = config.get("phase_setup")
+            if not setup:
+                raise ValueError("420 NI 步进需要 Lab Control Center 的 420 设备配置")
+            if __package__:
+                from .ni_phase_step import CountEdges, PhaseStepper
+                from .phase_control import VisaSession
+            else:
+                sys.path.insert(0, str(Path(__file__).resolve().parent))
+                from ni_phase_step import CountEdges, PhaseStepper
+                from phase_control import VisaSession
+            angles = calibration["values"]
+            visa = instrument_cleanup.enter_context(VisaSession(setup["resource"]))
+            counter = instrument_cleanup.enter_context(CountEdges(config.get("ni_device", "")))
+            phase_stepper = instrument_cleanup.enter_context(PhaseStepper(
+                counter, visa, setup["channel"], angles, shots, calibration["phase_lead_seconds"]))
+    point_record = {"candidate": point, "instrument_readback": instrument, "requested_shots": shots}
+    _save(block / "point.json", point_record)
+    return point_record, phase_stepper
+
+
 def _acquire(config):
     from contextlib import ExitStack
     from fpga_python_control.acquisition_link import AcquisitionSettings
@@ -625,6 +667,33 @@ def _acquire(config):
     control, cycle = _prepare_control(config, point["pulse_ns"], shots)
     if stop_path.exists():
         return {"cancelled": True}
+    if config.get("labsuite"):
+        if __package__:
+            from .labsuite import prepared
+        else:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from labsuite import prepared
+        with prepared(config, control, block, cycle) as run, ExitStack() as cleanup:
+            if stop_path.exists():
+                return {"cancelled": True}
+            record, stepper = _arm_instruments(config, point, shots, block, cleanup)
+            trials = shots * max(1, len(config.get("calibration", {}).get("values", [])))
+            started = time.monotonic()
+            try:
+                result = run(trials, stepper)
+                if result is None:
+                    return {"cancelled": True}
+                if stepper is not None:
+                    stepper.verify()
+                directory, manifest = _capture_path(result[0], block, result[1])
+                if manifest.get("synthetic_data") or manifest.get("end_reason") != "completed":
+                    raise ValueError("拒绝模拟或未完成的现场数据")
+                return {"directory": str(directory), "run_id": result[1], "cycle_seconds": cycle,
+                        "acquisition_seconds": time.monotonic() - started}
+            finally:
+                if stepper is not None:
+                    record["ni_phase_sweep"] = {**stepper.summary(), "trigger_output": SCAN_TRIGGER_OUTPUT}
+                    _save(block / "point.json", record)
     with _capture_service(config, block), ExitStack() as instrument_cleanup:
         owns_sequence = False
         try:
@@ -645,43 +714,7 @@ def _acquire(config):
             if stop_path.exists():
                 return {"cancelled": True}
             calibration = config.get("calibration")
-            phase_stepper = None
-            if calibration and calibration["axis"] == "cz_1013_rf_10khz":
-                if not config.get("frequency_setup") or not config.get("phase_setup"):
-                    raise ValueError("1013 外触发扫频需要 Lab Control Center 的 1013 和 420 设备配置")
-                if __package__:
-                    from .phase_control import VisaSession, armed_frequency_sweep, set_or_read_phase
-                else:
-                    sys.path.insert(0, str(Path(__file__).resolve().parent))
-                    from phase_control import VisaSession, armed_frequency_sweep, set_or_read_phase
-                phase = set_or_read_phase(config["phase_setup"], point["phase_deg"])
-                visa = instrument_cleanup.enter_context(VisaSession(config["frequency_setup"]["resource"]))
-                sweep = instrument_cleanup.enter_context(armed_frequency_sweep(
-                    visa, calibration["values"], config["frequency_bounds"]))
-                instrument = {"phase_deg": phase, "ssg_sweep_config_readback": sweep,
-                              "frequency_steps_10khz": calibration["values"]}
-            else:
-                counter_only = (config.get("arm_mode") == 190 and calibration
-                                and calibration.get("task") in ("check", "readout"))
-                instrument = {"operation": "counter_only"} if counter_only else _instrument(config, point)
-                if calibration and calibration["axis"] == "cz_psk_deg":
-                    setup = config.get("phase_setup")
-                    if not setup:
-                        raise ValueError("420 NI 步进需要 Lab Control Center 的 420 设备配置")
-                    if __package__:
-                        from .ni_phase_step import CountEdges, PhaseStepper
-                        from .phase_control import VisaSession
-                    else:
-                        sys.path.insert(0, str(Path(__file__).resolve().parent))
-                        from ni_phase_step import CountEdges, PhaseStepper
-                        from phase_control import VisaSession
-                    angles = calibration["values"]
-                    visa = instrument_cleanup.enter_context(VisaSession(setup["resource"]))
-                    counter = instrument_cleanup.enter_context(CountEdges(config.get("ni_device", "")))
-                    phase_stepper = instrument_cleanup.enter_context(PhaseStepper(
-                        counter, visa, setup["channel"], angles, shots, calibration["phase_lead_seconds"]))
-            point_record = {"candidate": point, "instrument_readback": instrument, "requested_shots": shots}
-            _save(block / "point.json", point_record)
+            point_record, phase_stepper = _arm_instruments(config, point, shots, block, instrument_cleanup)
             if stop_path.exists():
                 return {"cancelled": True}
             hardware_started = time.monotonic()

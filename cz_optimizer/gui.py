@@ -303,7 +303,7 @@ class ExperimentWorker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, config_path: Path | None = None):
         super().__init__()
-        self.setWindowTitle("CZ 门优化 · 0.6.1")
+        self.setWindowTitle("CZ 门优化 · 0.7.0")
         self.resize(1190, 765)
         self.setMinimumSize(895, 620)
         self.setStyleSheet(STYLE)
@@ -376,6 +376,8 @@ class MainWindow(QMainWindow):
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.arm_mode_picker.currentIndexChanged.connect(self.arm_mode_changed)
         self.hardware_fields["output"].textChanged.connect(self.refresh_resume)
+        for k in ("labsuite","project","variables","excitation_sequence","lab_devices"):
+            self.hardware_fields[k].editingFinished.connect(self.refresh_resume)
         self.external_frequency_sweep.toggled.connect(self.update_estimates)
         self.ni_phase_sweep.toggled.connect(self.update_estimates)
         self.force_full.toggled.connect(self.update_estimates)
@@ -773,6 +775,7 @@ class MainWindow(QMainWindow):
             candidate = QFileDialog.getExistingDirectory(self, "选择目录", start)
         else:
             filters = {
+                "labsuite": "LabSuite 接入文件 (*.json)",
                 "project": "FPGA 工程 (*.json);;所有文件 (*)",
                 "sequence": "门时序 (*.fseq);;所有文件 (*)",
                 "variables": "共享变量 (*.json);;所有文件 (*)",
@@ -874,6 +877,13 @@ class MainWindow(QMainWindow):
         ])
         reference_body.addLayout(reference_form)
         connections, body = panel("软件路径与设备连接")
+        suite_form = QFormLayout()
+        self.hardware_field(suite_form, "labsuite", "LabSuite 接入文件", picker="labsuite")
+        suite = self.hardware_fields["labsuite"]
+        suite.setPlaceholderText("留空使用旧便携版 · 选择 CZ 接入 JSON 启用 1.3.1 试用版")
+        body.addLayout(suite_form)
+        status = label("", "muted", True)
+        body.addWidget(status)
         form = QFormLayout()
         for key, title in (
             ("fpga_root", "FPGA 控制软件目录"), ("capture_root", "串口采集软件目录"),
@@ -890,6 +900,17 @@ class MainWindow(QMainWindow):
         launcher = QPushButton("启动支持空闲串口交接的 FPGA 界面")
         launcher.clicked.connect(self.launch_fpga)
         basic.addWidget(launcher)
+        connection_form = form
+        def update_backend(*_):
+            linked = bool(suite.text().strip())
+            status.setText("LabSuite 试用 · 平台接管两串口，先做第 3 步检查计数" if linked else
+                           "旧便携版 · 使用三个独立软件和 COM 口")
+            for k in ("fpga_root", "capture_root", "analysis_root", "fpga_port", "counter_port"):
+                field = self.hardware_fields[k]
+                connection_form.setRowVisible(field.parentWidget() if k.endswith("_root") else field, not linked)
+            launcher.setVisible(not linked)
+        suite.textChanged.connect(update_backend)
+        update_backend()
 
         instruments, body = panel("420 相位与 1013 频率")
         form = QFormLayout()
@@ -1032,6 +1053,14 @@ class MainWindow(QMainWindow):
                     values[key] = str(self.config_path.parent / values[key])
         return values
 
+    def run_path(self):
+        root = self.output_path()
+        values = self.hardware_values(resolve_paths=True)
+        if self.mode.currentData() == "hardware" and values["labsuite"]:
+            from .labsuite import namespace
+            return root / "LabSuite" / namespace(values)
+        return root
+
     def output_path(self):
         value = self.hardware_fields["output"].text().strip()
         if not value:
@@ -1129,7 +1158,7 @@ class MainWindow(QMainWindow):
         if self.thread is not None:
             return
         try:
-            self.previous_calibration = latest_calibration(self.output_path(), self.mode.currentData(),
+            self.previous_calibration = latest_calibration(self.run_path(), self.mode.currentData(),
                                                            self.arm_mode_picker.currentData())
         except (ValueError, OSError):
             self.previous_calibration = None
@@ -1271,7 +1300,7 @@ class MainWindow(QMainWindow):
                     mode = self.mode.currentData()
                     config = HardwareConfig(**self.hardware_values(resolve_paths=True)) if mode == "hardware" else None
                     key = cache_key(options, mode, config)
-                    cached = history(cache_file(self.output_path(), key), key, options.history_hours)
+                    cached = history(cache_file(self.run_path(), key), key, options.history_hours)
                     local = cached is not None and not self.force_full.isChecked()
                     title = f"共振局部扫 · {cached/100:.2f} MHz 附近" if local else "共振全搜 100–120 MHz → 局部扫"
                     times = [duration_text(scan_seconds(options, self.cycle_seconds, self.point_overhead, only))
@@ -1310,7 +1339,7 @@ class MainWindow(QMainWindow):
                 settings.validate()
             else:
                 options.validate(require_thresholds=hardware and action == "calibrate")
-            output = self.output_path()
+            output = self.run_path()
             rerun_steps = self.requested_rerun_steps() if action == "calibrate" else ()
             start_step = (self.start_step_picker.currentData() or 1) if action == "calibrate" and not rerun_steps else 1
             previous = (latest_calibration(output, self.mode.currentData(), options.arm_mode)

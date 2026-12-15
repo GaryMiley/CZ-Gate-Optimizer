@@ -48,6 +48,7 @@ def main():
             "--distpath", str(build / "dist"), "--workpath", str(build / "work"),
             "--specpath", str(build),
             *(argument for module in OPTIONAL_MODULES for argument in ("--exclude-module", module)),
+            "--add-data", f"{ROOT / 'cz_optimizer' / 'labsuite.py'}:cz_optimizer",
             "--add-data", f"{ROOT / 'cz_optimizer' / '_experiment_worker.py'}:cz_optimizer",
             "--add-data", f"{ROOT / 'cz_optimizer' / 'fpga_handoff.py'}:cz_optimizer",
             "--add-data", f"{ROOT / 'cz_optimizer' / 'phase_control.py'}:cz_optimizer",
@@ -58,6 +59,7 @@ def main():
         ], cwd=ROOT, check=True)
         app = build / "dist" / NAME
         shutil.copy2(MANUAL, app / MANUAL.name)
+        shutil.copy2(ROOT / "docs" / "LabSuite使用说明.html", app)
         for file in profile_files:
             shutil.copy2(file, app / file.name)
         temporary_archive = RELEASE / f"{stem}.tmp"

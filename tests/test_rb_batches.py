@@ -69,3 +69,12 @@ def test_ab_import_settings_and_persistence(tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_labsuite_independent_history(tmp_path):
+    namespace = tmp_path / "LabSuite" / ("a" * 16)
+    manifest(tmp_path / "20261213" / "legacy", 195000)
+    manifest(namespace / "20261214" / "linked", 196000)
+    for root in (tmp_path, namespace, namespace.with_name("b" * 16)):
+        assert choose_batch(root, 195000, 8, True)[0] == 197000
+        assert choose_batch(root, 195000, 8, False)[0] == 195000

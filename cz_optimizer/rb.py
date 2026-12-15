@@ -159,7 +159,11 @@ def choose_batch(root, requested, count, independent):
     # Include stopped runs and copied manifests. A missing manifest cannot prove reuse.
     seen = set()
     if independent:
-        for pattern in ("[0-9]" * 8 + "/*/rb-circuits.json", "*/rb-circuits.json"):
+        if root.parent.name == "LabSuite" and len(root.name) == 16 and all(
+                c in "0123456789abcdef" for c in root.name):
+            root = root.parent.parent
+        dated = "[0-9]" * 8 + "/*/rb-circuits.json"
+        for pattern in (dated, "*/rb-circuits.json", "LabSuite/*/" + dated):
             for path in root.glob(pattern):
                 seen.update(s for _, s in read_seeds(path))
     start = requested

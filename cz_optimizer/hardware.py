@@ -42,6 +42,7 @@ class HardwareConfig:
     ni_device: str = ""
     arm_mode: int = 999
     addressing_profile: str = ""
+    labsuite: str = ""
 
 
 def _path(value: str, label: str, *, directory: bool = False) -> Path:
@@ -70,20 +71,28 @@ def _validate(config: HardwareConfig) -> dict:
         ("capture_root", "串口采集软件目录", "serial_data_acquisition"),
         ("analysis_root", "数据分析软件目录", "experiment_data_processing"),
     )
-    for key, label, module in root_checks:
-        path = _path(data[key], label, directory=True)
-        if not (path / "runtime/python/python.exe").is_file() or not (path / "src" / module / "__init__.py").is_file():
-            raise ValueError(f"{label}应为完整解压的 Windows 便携版目录")
-        data[key] = str(path)
-    _path(str(Path(data["capture_root"]) / "integration.json"), "串口联动入口 integration.json")
+    if config.labsuite:
+        from .labsuite import profile
+        data["labsuite"] = str(_path(config.labsuite, "LabSuite 接入文件"))
+        settings = data["suite_settings"] = profile(data["labsuite"])
+        for key, domain in zip(("fpga_root","capture_root","analysis_root"), ("fpga","acquisition","processing")):
+            data[key] = str(Path(settings["root"]) / "apps" / domain)
+    else:
+        for key, label, module in root_checks:
+            path = _path(data[key], label, directory=True)
+            if not (path / "runtime/python/python.exe").is_file() or not (path / "src" / module / "__init__.py").is_file():
+                raise ValueError(f"{label}应为完整解压的 Windows 便携版目录")
+            data[key] = str(path)
+        _path(str(Path(data["capture_root"]) / "integration.json"), "串口联动入口 integration.json")
     for key, label in (("project", "FPGA 板卡工程"), ("sequence", "门时序"), ("variables", "共享变量表")):
         data[key] = str(_path(data[key], label))
-    if not (config.fpga_port.strip() and config.counter_port.strip()):
-        raise ValueError("请填写 FPGA 与计数器各自的 COM 口")
-    data["fpga_port"] = config.fpga_port.strip()
-    data["counter_port"] = config.counter_port.strip()
-    if data["fpga_port"].upper() == data["counter_port"].upper():
-        raise ValueError("FPGA 控制口和计数器串口不能是同一个 COM 口")
+    if not config.labsuite:
+        if not (config.fpga_port.strip() and config.counter_port.strip()):
+            raise ValueError("请填写 FPGA 与计数器各自的 COM 口")
+        data["fpga_port"] = config.fpga_port.strip()
+        data["counter_port"] = config.counter_port.strip()
+        if data["fpga_port"].upper() == data["counter_port"].upper():
+            raise ValueError("FPGA 控制口和计数器串口不能是同一个 COM 口")
     if config.lab_devices.strip():
         file = _path(config.lab_devices, "Lab Control Center 配置 JSON")
         if config.phase_channel not in (1, 2):
@@ -248,6 +257,9 @@ class HardwareBackend:
                 self._invoke("fpga_root", "preflight", phase_request)
         if not diagnostic_only:
             self._invoke("fpga_root", "instrument", request)
+        self.port_request = None
+        if config.labsuite:
+            return
         from .fpga_handoff import PortRequest
         self.port_request = PortRequest(config.fpga_port)
         self.port_request.start()
@@ -255,6 +267,8 @@ class HardwareBackend:
     def _invoke(self, package: str, mode: str, request: Path, stop: Event | None = None) -> dict:
         root = Path(self.data[package])
         interpreter = root / "runtime/python/python.exe"
+        if self.data.get("labsuite") and package == "fpga_root":
+            interpreter = root / "python.exe"
         args = [str(interpreter), "-I", "-B", str(self.worker), mode, str(root), str(request)]
         env = {name: value for name, value in os.environ.items()
                if name.upper() not in {"PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"}}
@@ -324,7 +338,8 @@ class HardwareBackend:
                            tuple(Count(*v) for v in result["counts"][len(self.data["pair_channels"]):]))
 
     def close(self) -> None:
-        self.port_request.close()
+        if self.port_request is not None:
+            self.port_request.close()
 
     def capture_calibration(self, kind, *, frequency, phase, pulse, shots, axis, values, blow, stop,
                             task=None, parameters=None):
