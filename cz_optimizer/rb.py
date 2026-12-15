@@ -1,5 +1,8 @@
 """Global symmetric RB. Random depth excludes state recovery."""
 from functools import lru_cache
+import hashlib
+import json
+
 import numpy as np
 from scipy.optimize import least_squares
 
@@ -9,7 +12,7 @@ Y = np.array([[0, -1j], [1j, 0]])
 Z = np.diag([1, -1])
 CZ = np.diag([1, 1, 1, -1])
 KET11 = np.eye(4, dtype=complex)[3]
-Q = np.pi / 2
+HALF_PI = np.pi / 2
 
 
 def g(u):
@@ -35,7 +38,7 @@ def decompose(u):
 
 def assemble(angles):
     a, b, c = angles
-    return r(c, Z) @ r(Q) @ r(b, Z) @ r(Q) @ r(a, Z)
+    return r(c, Z) @ r(HALF_PI) @ r(b, Z) @ r(HALF_PI) @ r(a, Z)
 
 
 def recover(state, rng):
@@ -87,9 +90,9 @@ def circuit(layers, seed, z90_ns=165):
     for name, u, entangle in ops:
         angles = decompose(u)
         assert abs(abs(np.trace(u.conj().T @ assemble(angles)))/2 - 1) < 1e-12
-        ticks = np.floor(angles / Q * z90_ns / 5 + .5).astype(int)
+        ticks = np.floor(angles / HALF_PI * z90_ns / 5 + .5).astype(int)
         exact = g(assemble(angles)) @ exact
-        quant = g(assemble(ticks*5*Q/z90_ns)) @ quant
+        quant = g(assemble(ticks*5*HALF_PI/z90_ns)) @ quant
         if entangle:
             exact = CZ @ exact
             quant = CZ @ quant
@@ -119,24 +122,86 @@ def intervals(cycles, seed):
     return metrics
 
 
-def measure(o, take, result, output, record, stop):
+SEED_STRIDE = 1000  # Six depths, at most 99 circuits each, last offset 598.
+MAX_START = 1_000_000_000
+
+
+def seed_table(start, count):
+    """Keep 0.6.0 seed mapping and order for paired A/B experiments."""
+    return [(d, start + 100*d + i) for i in range(count)
+            for d in np.random.default_rng(start+i).permutation(6).tolist()]
+
+
+def read_seeds(path):
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(rows, list) or not rows:
+            raise ValueError
+        keys = [(r["layers"], r["seed"]) for r in rows]
+        if any(type(d) is not int or d not in range(6) or type(s) is not int or s < 0
+               for d, s in keys):
+            raise ValueError
+        return keys
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"无法核对 RB 种子，请检查 {path}") from exc
+
+
+def paired_settings(path):
+    keys = read_seeds(path)
+    start, count = min(s for _, s in keys), len(keys)//6
+    if not (1 <= count <= 99 and start <= MAX_START and
+            sorted(keys) == sorted(seed_table(start, count))):
+        raise ValueError("需选择完整的 0–5 层 rb-circuits.json，且每层线路数一致")
+    return start, count
+
+
+def choose_batch(root, requested, count, independent):
+    # Include stopped runs and copied manifests. A missing manifest cannot prove reuse.
+    seen = set()
+    if independent:
+        for pattern in ("[0-9]" * 8 + "/*/rb-circuits.json", "*/rb-circuits.json"):
+            for path in root.glob(pattern):
+                seen.update(s for _, s in read_seeds(path))
+    start = requested
+    while True:
+        keys = seed_table(start, count)
+        if seen.isdisjoint(s for _, s in keys):
+            return start, keys
+        start += SEED_STRIDE
+        if start > MAX_START:
+            raise ValueError("RB 起点已达上限，请选较小的起点重新验收")
+
+
+def measure(o, take, result, output, record, stop, root):
     from .mode190 import _read, _write_report
     from .calibration import Stopped, NoCalibration
     from .calibration_plot import Curve, CYAN, GOLD, _plot
     z = result["z_ns"]
+    try:
+        start, keys = choose_batch(root, o.rb_seed, o.rb_seeds, o.rb_independent)
+    except ValueError as exc:
+        raise NoCalibration(str(exc)) from exc
     plans = []
-    for i in range(o.rb_seeds):
-        # Interleave depths in a reproducible order to reduce time/depth correlation.
-        for d in np.random.default_rng(o.rb_seed+i).permutation(6).tolist():
-            if stop.is_set():
-                raise Stopped
-            plans.append(circuit(d, o.rb_seed+d*100+i, o.bell_z_quarter_ns))
+    for depth, seed in keys:
+        if stop.is_set():
+            raise Stopped
+        plans.append(circuit(depth, seed, o.bell_z_quarter_ns))
     if any(p["ideal"] < .999999 or not np.isfinite(p["rounded"]) for p in plans):
         raise ValueError("RB 反演核验失败")
-    _write_report(output/"rb-circuits.json", plans)
+    # Publish only complete tables so a stopped write cannot corrupt history.
+    manifest = output/"rb-circuits.json"
+    temp = manifest.with_suffix(".tmp")
+    _write_report(temp, plans)
+    temp.replace(manifest)
+    digest = hashlib.sha256(json.dumps(sorted(keys)).encode("ascii")).hexdigest()
     rows, cycles = [], {d: [] for d in range(6)}
     report = result["rb"] = dict(status="running", rows=rows, z_ns=z,
+                                 seed_start=start, requested_seed=o.rb_seed, circuits_per_depth=o.rb_seeds,
+                                 independent=o.rb_independent, seed_digest=digest,
                                  min_rounded=min(p["rounded"] for p in plans))
+    report["metrics"] = {"conditional": "P(11|留存) = H/(5K)，双原子留存后的目标态返回率，K=0 时无定义",
+                         "retention": "R = K/L，双原子留存率", "success": "J = H/(5L)，含损失返回率"}
+    record()
     for i, p in enumerate(plans, 1):
         args = dict(gates=p["gates"], layers=p["layers"], seed=p["seed"], t_ramsey=z)
         capture = take(f"第 14 步 RB {i}/{len(plans)} · {p['layers']} 层", round(result["f2_mhz"]*100),
@@ -160,18 +225,18 @@ def measure(o, take, result, output, record, stop):
                     v = [r[k] for r in group]
                     metrics[k] = float(np.mean(v)) if None not in v else None
                 if i == len(plans):
-                    metrics.update(intervals(np.asarray(cycles[d]), o.rb_seed+d))
+                    metrics.update(intervals(np.asarray(cycles[d]), start+d))
                 stats.append(dict(layers=d, circuits=len(group), **metrics))
         report["summary"] = stats
         for path, fields in (("rb-retention.svg", [("retention", "双原子留存", GOLD)]),
-                             ("rb.svg", [("success", "含损失返回 J", CYAN), ("conditional", "条件返回 Q", GOLD)])):
+                             ("rb.svg", [("success", "含损失返回 J", CYAN), ("conditional", "条件返回 P(11|留存)", GOLD)])):
             curves = []
             for k, label, color in fields:
                 series = tuple((t["layers"], t[k]) for t in stats)
                 bars = tuple(t.get(k+"_ci") for t in stats)
                 curves.append(Curve(label, color, series, dots=True, intervals=bars))
             _plot(output/path, "随机层数（反演另计）", curves,
-                  f"{i}/{len(plans)} 条 · 各线路等权 · 完成后显示 95% 区间 · 非单门保真度",
+                  f"种子 {start} · {i}/{len(plans)} 条 · 线路等权 · 完成后显示 95% 区间 · 非单门保真度",
                   x_ticks=tuple(range(6)), x_limits=(0, 5))
         record()
     report["status"] = "completed"

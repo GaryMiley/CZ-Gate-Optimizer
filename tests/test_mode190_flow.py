@@ -113,6 +113,10 @@ def test_mode190_resume_bell_and_echo_reuses_the_saved_workpoint(tmp_path):
             encoding="utf-8").splitlines()]
         assert calls == expected
         assert report["readout"] == previous["readout"]
+        assert report["rb"]["seed_start"] == previous["rb"]["seed_start"] + 1000*(step-8)
+        assert report["rb"]["seed_digest"] != previous["rb"]["seed_digest"]
+        assert "P(11|留存)" in (folder/"rb.svg").read_text("utf-8")
+        assert "P(11|留存)" in report["rb"]["metrics"]["conditional"]
         assert (folder / "bell-parity.svg").is_file()
 
 

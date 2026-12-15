@@ -1,6 +1,6 @@
 # CZ 门优化器
 
-[下载 v0.6.0 Windows x64 便携版](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.6.0) · [使用说明与交互线路图](docs/使用说明.html) · [历史版本](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases)
+[下载 v0.6.1 Windows x64 便携版](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases/tag/v0.6.1) · [使用说明与交互线路图](docs/使用说明.html) · [历史版本](https://github.com/GaryMiley/CZ-Gate-Optimizer/releases)
 
 完整解压后打开 `CZGateOptimizer.exe`。用浏览器打开同目录下的 `使用说明.html` 可查看设置、时序、统计口径、预计用时和续跑方法。公开包不含实验室配置、外部设备软件或实验数据。
 
@@ -12,6 +12,12 @@
 4. 第 11 步做全局相位诊断，第 12 步为锁定工作点标定全局 Z 补偿。第 13、14 步测 Bell 和全局对称随机线路，第 15 步归档。全程无需 A/B 单独寻址。MODE 999 另保留三次外态读出的兼容流程。
 
 回波分数衡量含损失的返回表现。Bell 结果衡量制备态的保真度。五层 RB 显示固定随机线路集合上的短深度趋势，恢复用的 CZ 独立计数。这些结果均不能直接当作单个 CZ 的平均门保真度。
+
+## 第 14 步的线路选择
+
+- **独立验收**默认开启。在同一数据目录中，程序核对以前的 `rb-circuits.json`。只要有种子重叠，起点就增加 1000，直到所有深度的种子都未使用。历史线路表缺失或切换目录时无法跨目录去重。
+- **A/B 对照**可点「读取 A 组种子」，选择 A 的 `rb-circuits.json`。B 将使用相同层数、每层线路数和种子。请单独核对装载轮数、角度标尺及各自的 Z 补偿。若根据结果再次调参，记得切回独立验收。
+- 归档 `rb.seed_start` 为实际起点，`rb.seed_digest` 供比较层数和种子集合。条件返回率 `P(11|留存)` 继续存入 `conditional`。[Radnaev 等正式版式 (4)–(6)](https://journals.aps.org/prxquantum/pdf/10.1103/66s8-jj18#page=12) 的 Q 表示门操作未造成丢失或泄漏的平均概率，两者含义不同。
 
 ## 上机前
 

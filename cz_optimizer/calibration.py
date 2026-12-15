@@ -81,6 +81,7 @@ class CalibrationOptions:
     bo_extra: int = 5
     verify_shots: int = 50
     rb_shots: int = 20
+    rb_independent: bool = True
     rb_seed: int = 195000
     rb_seeds: int = 8
     echo_phase_blocks: int = 1
@@ -111,6 +112,8 @@ class CalibrationOptions:
                     and self.bo_phase % 5 == self.bo_width % 5 == 0
                     and 2 <= self.bo_initial <= 32 and 1 <= self.bo_steps <= 64
                     and 0 <= self.bo_extensions <= 4 and 1 <= self.bo_extra <= 20
+                    and type(self.rb_independent) is bool
+                    and type(self.rb_seed) is int and type(self.rb_seeds) is int
                     and 1 <= self.rb_seeds <= 99 and 0 <= self.rb_seed <= 1000000000):
                 raise ValueError("请检查搜索范围、5 ns / 5° 步进、预算和 RB 种子")
             shots = (self.full_shots, self.fine_shots, self.verify_shots, self.rb_shots, self.diagnostic_shots, self.readout_shots,
@@ -696,7 +699,7 @@ def run_calibration(options, rig, output, stop, notify=lambda update: None, *, c
                 10: lambda: optimize(options, take, result, output, record, extend),
                 11: lambda: measure_echo_phase(options, take, result, output),
                 13: lambda: measure_bell(options, take, result, output),
-                14: lambda: measure_rb(options, take, result, output, record, stop),
+                14: lambda: measure_rb(options, take, result, output, record, stop, root),
             }
             reason = None
             for number, saved in plan:

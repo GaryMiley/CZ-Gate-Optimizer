@@ -303,7 +303,7 @@ class ExperimentWorker(QObject):
 class MainWindow(QMainWindow):
     def __init__(self, config_path: Path | None = None):
         super().__init__()
-        self.setWindowTitle("CZ 门优化 · 0.6.0")
+        self.setWindowTitle("CZ 门优化 · 0.6.1")
         self.resize(1190, 765)
         self.setMinimumSize(895, 620)
         self.setStyleSheet(STYLE)
@@ -721,14 +721,49 @@ class MainWindow(QMainWindow):
              editor("bell_phase_points", "相位点数", " 点", (5, 181))),
             (editor("bell_phase_shots", "各相位采集轮数", " 轮", shots),),
         ])
+        from .rb import MAX_START, SEED_STRIDE
+        self.rb_policy = QComboBox()
+        self.rb_policy.setAccessibleName("RB 线路选择")
+        self.rb_policy.addItem("独立验收 · 自动避开历史种子", True)
+        self.rb_policy.addItem("A/B 对照 · 固定种子", False)
+        self.rb_policy.setCurrentIndex(1 if saved.get("rb_independent") is False else 0)
+        self.rb_import = QPushButton("读取 A 组种子")
+        self.rb_import.clicked.connect(self.import_rb_seeds)
+        self.rb_hint = label("", "muted", True)
+        self.rb_policy.currentIndexChanged.connect(self.update_rb_hint)
+        self.update_rb_hint()
         self.rb_settings = group("14 · 全局 RB　随机 1–5 层，含零门基线", [
             (editor("rb_seeds", "每层线路数", " 条", (1, 99)),
              editor("rb_shots", "每条线路装载次数", " 轮", shots),
-             editor("rb_seed", "随机种子起点", "", (0, 1000000000))),
+             editor("rb_seed", "随机种子起点", "", (0, MAX_START), step=SEED_STRIDE)),
+            (row_container(self.rb_policy, self.rb_import),),
+            (self.rb_hint,),
         ])
         group("共享校准参数", [
             (editor("detuning_coefficient", "失谐经验系数", "", (.000001, 10), digits=6, step=.000001),),
         ])
+
+    def update_rb_hint(self):
+        if self.rb_policy.currentData():
+            self.rb_hint.setText("检查数据目录中的 RB 线路表。有重叠时起点加 1000，直到整批无重复。")
+        else:
+            self.rb_hint.setText("固定模式会复用相同起点和每层线路数。根据结果调参后，请切回独立验收。")
+
+    def import_rb_seeds(self):
+        from .rb import paired_settings
+        file, _ = QFileDialog.getOpenFileName(self, "选择 A 组的 rb-circuits.json",
+                                               self.hardware_fields["output"].text(), "RB 线路表 (rb-circuits.json)")
+        if not file:
+            return
+        try:
+            start, count = paired_settings(Path(file))
+        except ValueError as exc:
+            QMessageBox.warning(self, "检查 RB 线路表", str(exc))
+            return
+        self.rb_policy.setCurrentIndex(1)
+        self.calibration_fields["rb_seed"][0].setValue(start)
+        self.calibration_fields["rb_seeds"][0].setValue(count)
+        self.rb_hint.setText(f"已载入 A 组种子 {start}，每层 {count} 条。装载次数和门参数保持当前设置。")
 
     def browse(self, edit, kind):
         start = edit.text().strip()
@@ -1035,6 +1070,7 @@ class MainWindow(QMainWindow):
         values["external_frequency_sweep"] = self.external_frequency_sweep.isChecked()
         values["ni_phase_sweep"] = self.ni_phase_sweep.isChecked()
         values["arm_mode"] = self.arm_mode_picker.currentData()
+        values["rb_independent"] = self.rb_policy.currentData()
         pulse999 = values.pop("pulse999")
         if values["arm_mode"] == 999:
             values["resonance_pulse_ns"] = pulse999
@@ -1555,6 +1591,10 @@ class MainWindow(QMainWindow):
         if result.get("rb", {}).get("summary"):
             depth = result["rb"]["summary"][-1]
             details.insert(0, f"RB {depth['layers']} 层 · 含损失返回 {depth['success']:.1%} · 留存 {depth['retention']:.1%}")
+        rb = result.get("rb") or {}
+        if "seed_start" in rb:
+            policy = "独立验收" if rb["independent"] else "固定种子"
+            details.insert(0, f"RB {policy} · 起点 {rb['seed_start']} · 每层 {rb['circuits_per_depth']} 条")
         if details:
             self.result_details.setText("\n".join(details))
             self.result_details.show()
